@@ -751,15 +751,15 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 
 	// Parse new block openers.
 		for {
-			tip := lastOpen()
+			tip := container
 			if tip.kind == bkFencedCode || tip.kind == bkIndentedCode || tip.kind == bkHTML || tip.kind == bkTable {
 				break
 			}
 			ind := cur.indentWidth()
 			if ind >= 4 {
-				// Indented code block (cannot interrupt paragraph).
-				if allMatched && container.kind != bkParagraph && !cur.isBlank() {
-					closeUnmatched(matched, curLine)
+				// Indented code block (cannot interrupt paragraph or lazy continuation).
+				if container.kind != bkParagraph && (allMatched || lastOpen().kind != bkParagraph) && !cur.isBlank() {
+					closeForOpener(curLine, false)
 					cur.advanceSpaces(4)
 					cb := &openBlock{
 						kind:     bkIndentedCode,

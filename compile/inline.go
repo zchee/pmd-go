@@ -2,6 +2,7 @@ package compile
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/zchee/pmd-go/internal/ucd16"
@@ -76,14 +77,8 @@ func normalizeLabel(label string) string {
 			out.WriteByte(' ')
 		}
 		first = false
-		for _, ch := range label[start:end] {
-			if ch == 'ı' {
-				out.WriteRune(ch)
-			} else {
-				for _, r := range strings.ToUpper(strings.ToLower(string(ch))) {
-					out.WriteRune(r)
-				}
-			}
+		for _, r := range label[start:end] {
+			foldLabelRune(&out, r)
 		}
 		inWord = false
 	}
@@ -98,6 +93,59 @@ func normalizeLabel(label string) string {
 	}
 	flush(len(label))
 	return out.String()
+}
+
+func foldLabelRune(out *strings.Builder, r rune) {
+	switch r {
+	case 'ı':
+		out.WriteRune('ı')
+	case 'ß', 'ẞ':
+		out.WriteString("SS")
+	case 'İ':
+		out.WriteString("I\u0307")
+	case 'ﬀ':
+		out.WriteString("FF")
+	case 'ﬁ':
+		out.WriteString("FI")
+	case 'ﬂ':
+		out.WriteString("FL")
+	case 'ﬃ':
+		out.WriteString("FFI")
+	case 'ﬄ':
+		out.WriteString("FFL")
+	case 'ﬅ', 'ﬆ':
+		out.WriteString("ST")
+	case 'ŉ':
+		out.WriteString("\u02BCN")
+	case 'ǰ':
+		out.WriteString("J\u030C")
+	case 'ΐ':
+		out.WriteString("\u0399\u0308\u0301")
+	case 'ΰ':
+		out.WriteString("\u03A5\u0308\u0301")
+	case 'և':
+		out.WriteString("\u0535\u0552")
+	case 'ẖ':
+		out.WriteString("H\u0331")
+	case 'ẗ':
+		out.WriteString("T\u0308")
+	case 'ẘ':
+		out.WriteString("W\u030A")
+	case 'ẙ':
+		out.WriteString("Y\u030A")
+	case 'ẚ':
+		out.WriteString("A\u02BE")
+	case 'ὐ':
+		out.WriteString("\u03A5\u0313")
+	case 'ὒ':
+		out.WriteString("\u03A5\u0313\u0300")
+	case 'ὔ':
+		out.WriteString("\u03A5\u0313\u0301")
+	case 'ὖ':
+		out.WriteString("\u03A5\u0313\u0342")
+	default:
+		out.WriteRune(unicode.ToUpper(unicode.ToLower(r)))
+	}
 }
 
 func labelAt(src string, at int) (int, bool) {
@@ -654,13 +702,13 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			bi := len(brackets) - 1
 			br := brackets[bi]
 			brackets = brackets[:bi]
-			if around > len(brackets) {
-				around = len(brackets)
-			}
 			opNode := nodes[br.node]
 			isLink := opNode.opener == openLink
 			allowed := br.deepest < maxInlineDepth
 			if isLink && (bi < around || !allowed) {
+				if around > len(brackets) {
+					around = len(brackets)
+				}
 				nodes[br.node] = inlineNode{
 					kind:   nodeInline,
 					inline: parser.Inline{Kind: parser.InlineText, Text: opNode.openerLiteral()},
@@ -669,6 +717,9 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 				text.WriteByte(']')
 				pos++
 				continue
+			}
+			if around > len(brackets) {
+				around = len(brackets)
 			}
 
 			var matched bool
