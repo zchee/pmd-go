@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/ucd16"
 	"github.com/zchee/pmd-go/parser"
 )
@@ -25,13 +26,11 @@ type markdownDoc struct {
 }
 
 const (
-	maxBlockDepth          = 32
 	maxParseContainerDepth = 64
 	leftOutNote            = "a comment in HTML is left out"
 )
 
 type parseMode struct {
-	pmdMode     bool
 	gfmTables   bool
 	gfmStrike   bool
 	gfmTasklist bool
@@ -272,7 +271,6 @@ type blockParseResult struct {
 	frontLine int
 	frontText string
 	notes     []Note
-	err       *parser.Error
 }
 
 type cursor struct {
@@ -391,7 +389,6 @@ const (
 	bkQuote
 	bkList
 	bkItem
-	bkDirective
 	bkFootnote
 	bkParagraph
 	bkHeading
@@ -422,21 +419,17 @@ type openBlock struct {
 	fenceClose bool
 
 	// HTML
-	htmlEnd htmlBlockEnd
+	htmlEnd mdlex.HTMLBlockEnd
 
 	// List / Item
 	hasStart      bool
 	start         uint64
 	bullet        byte
 	delim         byte
-	listTight     bool
 	itemIndent    int
 	lastLineBlank bool
 	hasBox        bool
 	boxChecked    bool
-
-	// Directive
-	dirName string
 
 	// Footnote
 	fnLabel string
@@ -446,11 +439,10 @@ type openBlock struct {
 	tableHead  []parser.TableRow
 	tableRows  []parser.TableRow
 	tableBare  bool
-	inTable    bool
 
 	// Source line tracking for unclosed fence notes.
 	lastLine int
-	// Whether this paragraph has a line that could be a table header.
+	// Whether this paragraph's opening line had a GFM task box stripped.
 	hasBoxOnLine bool
 }
 
@@ -507,7 +499,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				b.lines = []string{strings.TrimRight(text, " \t")}
 			}
 		case bkFencedCode:
-			if !b.fenceClose && !mode.pmdMode {
+			if !b.fenceClose {
 				last := max(b.lastLine, b.line)
 				res.notes = append(res.notes, Note{
 					Line: b.line,
@@ -524,8 +516,6 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			for len(b.lines) > 0 && strings.Trim(b.lines[len(b.lines)-1], " \t") == "" {
 				b.lines = b.lines[:len(b.lines)-1]
 			}
-		case bkList:
-			b.listTight = computeListTight(b)
 		case bkFootnote:
 			res.footnotes[b.fnLabel] = footnoteID(b.fnLabel)
 		}
@@ -540,9 +530,6 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 	}
 
 	addChild := func(parent, child *openBlock, curLine int) {
-		if parent.kind == bkList && child.kind != bkItem {
-			// Shouldn't happen when managed carefully.
-		}
 		parent.children = append(parent.children, child)
 		child.lastLine = curLine
 		stack = append(stack, child)
@@ -592,24 +579,6 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 					}
 				}
 				allMatched = false
-
-			case bkDirective:
-				if ind < 4 && !hasInnerDirectiveOrVerbatim(stack[matched+1:]) {
-					tmp := cur
-					tmp.advanceSpaces(ind)
-					r := tmp.rest()
-					if r == ":::" || (strings.HasPrefix(r, ":::") && strings.Trim(r[3:], " \t") == "") {
-						// Closing directive fence closes the innermost open directive.
-						cur = tmp
-						cur.advanceBytes(len(r))
-						closeUnmatched(matched, curLine)
-						allMatched = false
-						goto nextLine
-					}
-				}
-				b.lastLine = curLine
-				matched++
-				continue
 
 			case bkFootnote:
 				if cur.isBlank() {
@@ -685,16 +654,8 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				allMatched = false
 
 			case bkHTML:
-				if b.htmlEnd == htmlEndBlank || b.htmlEnd == htmlEndBlankNoParaInt {
+				if b.htmlEnd == mdlex.HTMLBlockBlankInterrupt || b.htmlEnd == mdlex.HTMLBlockBlankNonInterrupt {
 					if cur.isBlank() {
-						allMatched = false
-						break
-					}
-				}
-				if mode.pmdMode && ind < 4 && insideDirective(stack[:matched]) {
-					tmp := cur
-					tmp.advanceSpaces(ind)
-					if r := tmp.rest(); r == ":::" || (strings.HasPrefix(r, ":::") && strings.Trim(r[3:], " \t") == "") {
 						allMatched = false
 						break
 					}
@@ -702,7 +663,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				lineText := cur.rest()
 				b.lines = append(b.lines, lineText)
 				b.lastLine = curLine
-				if htmlBlockEnds(b.htmlEnd, lineText) {
+				if mdlex.HTMLBlockEnds(b.htmlEnd, lineText) {
 					closeUnmatched(matched, curLine)
 				}
 				goto nextLine
@@ -716,11 +677,11 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 					tmp := cur
 					tmp.advanceSpaces(ind)
 					r := tmp.rest()
-					if isBlockStartInterruptingTable(r, mode) {
+					if isBlockStartInterruptingTable(r) {
 						allMatched = false
 						break
 					}
-					row := parseTableRow(curLine, r, len(b.tableAlign), mode)
+					row := parseTableRow(curLine, r, len(b.tableAlign))
 					b.tableRows = append(b.tableRows, row)
 					b.lastLine = curLine
 					goto nextLine
@@ -744,13 +705,8 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			}
 		}
 
-		// Check if line starts new block structures.
-		container = stack[matched-1]
-		if !allMatched && lastOpen().kind == bkParagraph && !cur.isBlank() {
-			// Check for lazy continuation or new block interrupting paragraph.
-		}
-
 		// Parse new block openers.
+		container = stack[matched-1]
 		for {
 			tip := container
 			if tip.kind == bkFencedCode || tip.kind == bkIndentedCode || tip.kind == bkHTML || tip.kind == bkTable {
@@ -808,54 +764,11 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				}
 			}
 
-			// PMD directives: `::: name {attrs}` or `:: name {attrs}`
-			if mode.pmdMode {
-				if strings.HasPrefix(r, "::: ") {
-					if name, attrs, ok := parseDirectiveHeader(strings.TrimPrefix(r, "::: ")); ok {
-						closeForOpener(curLine, false)
-						if countDepth(stack) >= maxBlockDepth {
-							res.err = parser.NewError(curLine, "too-deep", "blocks nested too deeply")
-							return res
-						}
-						db := &openBlock{
-							kind:     bkDirective,
-							line:     curLine,
-							open:     true,
-							dirName:  name,
-							attrs:    attrs,
-							inTable:  name == "table",
-							lastLine: curLine,
-						}
-						addChild(lastOpen(), db, curLine)
-						goto nextLine
-					}
-				}
-				if strings.HasPrefix(r, ":: ") {
-					if name, attrs, ok := parseDirectiveHeader(strings.TrimPrefix(r, ":: ")); ok {
-						closeForOpener(curLine, false)
-						db := &openBlock{
-							kind:     bkDirective,
-							line:     curLine,
-							open:     false,
-							dirName:  name,
-							attrs:    attrs,
-							lastLine: curLine,
-						}
-						lastOpen().children = append(lastOpen().children, db)
-						goto nextLine
-					}
-				}
-			}
-
 			// Blockquote: >
 			if r[0] == '>' {
 				closeForOpener(curLine, false)
 				if countDepth(stack) >= maxParseContainerDepth {
 					break
-				}
-				if mode.pmdMode && countDepth(stack) >= maxBlockDepth {
-					res.err = parser.NewError(curLine, "too-deep", "blocks nested too deeply")
-					return res
 				}
 				cur = tmp
 				cur.advanceBytes(1)
@@ -926,9 +839,9 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			// GFM pipe table delimiter row (ONLY when paragraph has 1 line — matches pulldown-cmark & pmd-parser!).
 			if mode.gfmTables && allMatched && container.kind == bkParagraph && len(container.lines) == 1 {
 				if align, delimBare, ok := parseDelimiterRow(r); ok {
-					pr := splitTableRow(container.lines[0], mode.pmdMode)
+					pr := splitTableRow(container.lines[0])
 					if pr.hasPipe && len(pr.rawCells) == len(align) {
-						hdr := parseTableRow(container.line, container.lines[0], len(align), mode)
+						hdr := parseTableRow(container.line, container.lines[0], len(align))
 						container.kind = bkTable
 						container.tableAlign = align
 						container.tableHead = []parser.TableRow{hdr}
@@ -953,9 +866,9 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			}
 
 			// HTML block conditions 1-7.
-			if hEnd := htmlBlockStart(r); hEnd != htmlEndNone {
+			if hEnd, ok := mdlex.HTMLBlockStart(r); ok {
 				paraOpen := allMatched && container.kind == bkParagraph
-				if hEnd != htmlEndBlankNoParaInt || !paraOpen {
+				if hEnd != mdlex.HTMLBlockBlankNonInterrupt || !paraOpen {
 					closeForOpener(curLine, false)
 					hb := &openBlock{
 						kind:     bkHTML,
@@ -966,7 +879,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 						lastLine: curLine,
 					}
 					addChild(lastOpen(), hb, curLine)
-					if htmlBlockEnds(hEnd, cur.rest()) {
+					if mdlex.HTMLBlockEnds(hEnd, cur.rest()) {
 						closeUnmatched(len(stack)-1, curLine)
 					}
 					goto nextLine
@@ -974,7 +887,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			}
 
 			// List item: -, +, *, or 1-9 digits + . / )
-			if isBullet, bullet, delim, startNum, markerLen, isEmptyAfter, ok := matchListMarker(tmp, mode); ok {
+			if isBullet, bullet, delim, startNum, markerLen, isEmptyAfter, ok := matchListMarker(tmp); ok {
 				paraOpen := allMatched && container.kind == bkParagraph
 				canInterrupt := true
 				if paraOpen {
@@ -988,10 +901,6 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 					closeForOpener(curLine, true)
 					if countDepth(stack) >= maxParseContainerDepth {
 						break
-					}
-					if mode.pmdMode && countDepth(stack) >= maxBlockDepth {
-						res.err = parser.NewError(curLine, "too-deep", "blocks nested too deeply")
-						return res
 					}
 					cur = tmp
 					cur.advanceBytes(markerLen)
@@ -1044,13 +953,13 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 					// GFM task list box check.
 					if mode.gfmTasklist {
 						rem := cur.rest()
-						if checked, skip, hasBox := matchTaskBox(rem, mode.pmdMode); hasBox {
+						if checked, skip, hasBox := matchTaskBox(rem); hasBox {
 							item.hasBox = true
 							item.boxChecked = checked
 							cur.advanceBytes(skip)
 							if cur.isBlank() {
 								cur.skipAllSpaces()
-							} else if !mode.pmdMode {
+							} else {
 								// In pulldown-cmark, text immediately after a task box starts a paragraph.
 								addChild(list, item, curLine)
 								p := &openBlock{
@@ -1124,15 +1033,14 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 	// Phase 2: convert openBlocks to parser.Blocks, parsing all inlines with
 	// the complete defStore and footnote map.
 	inOpts := inlineOptions{
-		pmdMode:   mode.pmdMode,
 		gfmStrike: mode.gfmStrike,
 		footnotes: res.footnotes,
 	}
-	res.blocks = convertBlocks(root.children, res.defs, inOpts, false)
+	res.blocks = convertBlocks(root.children, res.defs, inOpts)
 	return res
 }
 
-func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTable bool) []parser.Block {
+func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions) []parser.Block {
 	var out []parser.Block
 	for _, n := range nodes {
 		switch n.kind {
@@ -1153,16 +1061,7 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 				raw = n.lines[0]
 			}
 			in := parseInlines(raw, defs, opts)
-			attrs := n.attrs
-			if opts.pmdMode {
-				var stripped string
-				stripped, attrs = splitTrailingAttrs(raw)
-				if attrs.HasID || len(attrs.Classes) > 0 || len(attrs.Pairs) > 0 {
-					in = parseInlines(stripped, defs, opts)
-				}
-			} else {
-				attrs = extractHeadingTrailingAttrs(in, n.rawHeading)
-			}
+			attrs := extractHeadingTrailingAttrs(in, n.rawHeading)
 			out = append(out, parser.Block{
 				Line:    n.line,
 				Kind:    parser.BlockHeading,
@@ -1174,15 +1073,11 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 		case bkFencedCode:
 			info := ucd16.Unescape(strings.TrimSpace(n.fenceInfo))
 			text := strings.Join(n.lines, "\n")
-			if opts.pmdMode {
-				text = unescapePMDMarkers(text)
-			}
 			out = append(out, parser.Block{
 				Line: n.line,
 				Kind: parser.BlockCode,
 				Info: info,
 				Text: text,
-				Open: !n.fenceClose && opts.pmdMode,
 			})
 
 		case bkIndentedCode:
@@ -1212,20 +1107,11 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 			out = append(out, parser.Block{
 				Line:     n.line,
 				Kind:     parser.BlockQuote,
-				Children: convertBlocks(n.children, defs, opts, false),
-			})
-
-		case bkDirective:
-			out = append(out, parser.Block{
-				Line:     n.line,
-				Kind:     parser.BlockDirective,
-				Name:     n.dirName,
-				Attrs:    n.attrs,
-				Children: convertBlocks(n.children, defs, opts, n.inTable),
+				Children: convertBlocks(n.children, defs, opts),
 			})
 
 		case bkFootnote:
-			children := convertBlocks(n.children, defs, opts, false)
+			children := convertBlocks(n.children, defs, opts)
 			mark := parser.Inline{Kind: parser.InlineText, Text: "[" + n.fnLabel + "] "}
 			if len(children) > 0 && children[0].Kind == parser.BlockParagraph {
 				children[0].Content = slices.Insert(children[0].Content, 0, mark)
@@ -1252,7 +1138,7 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 			var ticked []*bool
 			hasAnyBox := false
 			for _, it := range n.children {
-				items = append(items, convertBlocks(it.children, defs, opts, false))
+				items = append(items, convertBlocks(it.children, defs, opts))
 				if it.hasBox {
 					hasAnyBox = true
 					v := it.boxChecked
@@ -1277,11 +1163,11 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 			cols := len(n.tableAlign)
 			head := make([]parser.TableRow, len(n.tableHead))
 			for i, r := range n.tableHead {
-				head[i] = finishTableRow(r, cols, defs, opts, inTable)
+				head[i] = finishTableRow(r, cols, defs, opts)
 			}
 			rows := make([]parser.TableRow, len(n.tableRows))
 			for i, r := range n.tableRows {
-				rows[i] = finishTableRow(r, cols, defs, opts, inTable)
+				rows[i] = finishTableRow(r, cols, defs, opts)
 			}
 			out = append(out, parser.Block{
 				Line:  n.line,
@@ -1296,7 +1182,7 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions, inTab
 	return out
 }
 
-func finishTableRow(r parser.TableRow, cols int, defs *defStore, opts inlineOptions, inTable bool) parser.TableRow {
+func finishTableRow(r parser.TableRow, cols int, defs *defStore, opts inlineOptions) parser.TableRow {
 	cells := make([]parser.Cell, cols)
 	for j := range cols {
 		if j < len(r.Cells) {
@@ -1307,19 +1193,7 @@ func finishTableRow(r parser.TableRow, cols int, defs *defStore, opts inlineOpti
 			in := parseInlines(raw, defs, opts)
 			unescapeCodePipes(in)
 			plain := len(in) == 0 || (len(in) == 1 && in[0].Kind == parser.InlineText && in[0].Text == raw)
-			cell := parser.Cell{Content: in, Plain: plain}
-			if inTable && plain {
-				if txt, ok := cell.Text(); ok {
-					if txt == "<" {
-						cell.Join = parser.JoinBefore
-						cell.Content = nil
-					} else if txt == "^" {
-						cell.Join = parser.JoinAbove
-						cell.Content = nil
-					}
-				}
-			}
-			cells[j] = cell
+			cells[j] = parser.Cell{Content: in, Plain: plain}
 		} else {
 			cells[j] = parser.Cell{Plain: true}
 		}
@@ -1345,16 +1219,6 @@ func unescapeCodePipes(inlines []parser.Inline) {
 	}
 }
 
-func unescapePMDMarkers(text string) string {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if strings.HasPrefix(line, `\`) && strings.HasPrefix(strings.TrimLeft(line, `\`), "%PMD:") {
-			lines[i] = line[1:]
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func extractHeadingTrailingAttrs(inlines []parser.Inline, source string) parser.Attrs {
 	if len(inlines) == 0 {
 		return parser.Attrs{}
@@ -1369,7 +1233,7 @@ func extractHeadingTrailingAttrs(inlines []parser.Inline, source string) parser.
 			continue
 		}
 		block := text[i:]
-		attrs, ok := parseAttrs(block)
+		attrs, ok := parser.ParseAttrs(block)
 		if !ok || attrs.IsEmpty() {
 			continue
 		}
@@ -1424,21 +1288,6 @@ func matchFootnoteDef(r string) (label, rest string, ok bool) {
 		return "", "", false
 	}
 	return label, r[2+closeIdx+2:], true
-}
-
-func parseDirectiveHeader(rest string) (name string, attrs parser.Attrs, ok bool) {
-	rest = strings.TrimSpace(rest)
-	n := directiveNameLen(rest)
-	if n == 0 {
-		return "", parser.Attrs{}, false
-	}
-	name = rest[:n]
-	after := strings.TrimSpace(rest[n:])
-	if after == "" {
-		return name, parser.Attrs{}, true
-	}
-	attrs, ok = parseAttrs(after)
-	return name, attrs, ok
 }
 
 func matchATXHeading(r string) (level uint8, content, rawHead string, ok bool) {
@@ -1540,7 +1389,7 @@ func isThematicBreak(r string) bool {
 	return count >= 3
 }
 
-func matchListMarker(cur cursor, mode parseMode) (isBullet bool, bullet, delim byte, start uint64, markerLen int, emptyAfter bool, ok bool) {
+func matchListMarker(cur cursor) (isBullet bool, bullet, delim byte, start uint64, markerLen int, emptyAfter bool, ok bool) {
 	r := cur.rest()
 	if r == "" {
 		return false, 0, 0, 0, 0, false, false
@@ -1574,7 +1423,7 @@ func matchListMarker(cur cursor, mode parseMode) (isBullet bool, bullet, delim b
 	return false, 0, d, n, digits + 1, empty, true
 }
 
-func matchTaskBox(r string, pmdMode bool) (checked bool, skip int, ok bool) {
+func matchTaskBox(r string) (checked bool, skip int, ok bool) {
 	if len(r) < 3 || r[0] != '[' || r[2] != ']' {
 		return false, 0, false
 	}
@@ -1600,14 +1449,13 @@ func matchTaskBox(r string, pmdMode bool) (checked bool, skip int, ok bool) {
 }
 
 type parsedTableRow struct {
-	line     int
 	attrs    parser.Attrs
 	rawCells []string
 	hasPipe  bool
 	bare     bool
 }
 
-func splitTableRow(t string, pmdMode bool) parsedTableRow {
+func splitTableRow(t string) parsedTableRow {
 	t = strings.Trim(t, " \t")
 	opened := strings.HasPrefix(t, "|")
 	var cells []string
@@ -1620,7 +1468,7 @@ func splitTableRow(t string, pmdMode bool) parsedTableRow {
 	for i < len(t) {
 		switch t[i] {
 		case '\\':
-			if pmdMode || (i+1 < len(t) && t[i+1] == '|') {
+			if i+1 < len(t) && t[i+1] == '|' {
 				i += 2
 			} else {
 				i++
@@ -1632,7 +1480,7 @@ func splitTableRow(t string, pmdMode bool) parsedTableRow {
 			i++
 			rest := strings.TrimLeft(t[start:], " \t")
 			if strings.HasPrefix(rest, "{") {
-				if attrs, ok := parseAttrs(rest); ok {
+				if attrs, ok := parser.ParseAttrs(rest); ok {
 					return parsedTableRow{
 						attrs:    attrs,
 						rawCells: cells,
@@ -1652,12 +1500,12 @@ func splitTableRow(t string, pmdMode bool) parsedTableRow {
 	return parsedTableRow{
 		rawCells: cells,
 		hasPipe:  hasPipe,
-		bare:     !(opened && closed && len(t) > 1),
+		bare:     !opened || !closed || len(t) <= 1,
 	}
 }
 
-func parseTableRow(line int, t string, colCount int, mode parseMode) parser.TableRow {
-	pr := splitTableRow(t, mode.pmdMode)
+func parseTableRow(line int, t string, colCount int) parser.TableRow {
+	pr := splitTableRow(t)
 	cells := make([]parser.Cell, len(pr.rawCells))
 	for i, s := range pr.rawCells {
 		cells[i] = parser.Cell{
@@ -1689,7 +1537,7 @@ func parseDelimiterRow(t string) ([]parser.Align, bool, bool) {
 			return nil, false, false
 		}
 	}
-	pr := splitTableRow(t, false)
+	pr := splitTableRow(t)
 	if !pr.hasPipe || len(pr.rawCells) == 0 || !pr.attrs.IsEmpty() {
 		return nil, false, false
 	}
@@ -1723,7 +1571,7 @@ func parseDelimiterRow(t string) ([]parser.Align, bool, bool) {
 	return align, pr.bare, true
 }
 
-func isBlockStartInterruptingTable(r string, mode parseMode) bool {
+func isBlockStartInterruptingTable(r string) bool {
 	if r == "" {
 		return true
 	}
@@ -1736,29 +1584,8 @@ func isBlockStartInterruptingTable(r string, mode parseMode) bool {
 	if _, _, _, ok := matchFenceOpen(r); ok {
 		return true
 	}
-	if mode.pmdMode && (strings.HasPrefix(r, "::: ") || strings.HasPrefix(r, ":: ") || r == ":::") {
+	if h, ok := mdlex.HTMLBlockStart(r); ok && h != mdlex.HTMLBlockBlankNonInterrupt {
 		return true
-	}
-	if h := htmlBlockStart(r); h != htmlEndNone && h != htmlEndBlankNoParaInt {
-		return true
-	}
-	return false
-}
-
-func insideDirective(stack []*openBlock) bool {
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i].kind == bkDirective {
-			return true
-		}
-	}
-	return false
-}
-
-func hasInnerDirectiveOrVerbatim(stack []*openBlock) bool {
-	for _, b := range stack {
-		if b.kind == bkDirective || b.kind == bkFencedCode || b.kind == bkIndentedCode || b.kind == bkHTML {
-			return true
-		}
 	}
 	return false
 }
@@ -1766,26 +1593,9 @@ func hasInnerDirectiveOrVerbatim(stack []*openBlock) bool {
 func countDepth(stack []*openBlock) int {
 	n := 0
 	for _, b := range stack {
-		if b.kind == bkQuote || b.kind == bkItem || b.kind == bkDirective {
+		if b.kind == bkQuote || b.kind == bkItem {
 			n++
 		}
 	}
 	return n
-}
-
-func computeListTight(list *openBlock) bool {
-	for idx, item := range list.children {
-		if idx > 0 && item.lastLineBlank {
-			// Check if previous item ended with blank line separating items.
-		}
-		for cIdx, child := range item.children {
-			if cIdx > 0 && child.line > item.children[cIdx-1].lastLine+1 {
-				return false
-			}
-		}
-		if idx > 0 && item.line > list.children[idx-1].lastLine+1 {
-			return false
-		}
-	}
-	return true
 }

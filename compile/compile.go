@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/parser"
 )
 
@@ -775,14 +776,27 @@ func linkInlines(content []parser.Inline, line int, notes *[]Note) []parser.Inli
 	return out
 }
 
+func isAttrName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		b := s[i]
+		if !mdlex.IsASCIIAlnum(b) && b != '-' && b != '_' && b != ':' {
+			return false
+		}
+	}
+	return true
+}
+
 func hasURLScheme(target string) bool {
 	scheme, _, ok := strings.Cut(target, ":")
-	if !ok || scheme == "" || !isASCIIAlphaByte(scheme[0]) {
+	if !ok || scheme == "" || !mdlex.IsASCIIAlpha(scheme[0]) {
 		return false
 	}
 	for i := range len(scheme) {
 		b := scheme[i]
-		if !isASCIIAlnumByte(b) && b != '+' && b != '.' && b != '-' {
+		if !mdlex.IsASCIIAlnum(b) && b != '+' && b != '.' && b != '-' {
 			return false
 		}
 	}

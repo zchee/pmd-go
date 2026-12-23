@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/parser"
 )
 
@@ -889,7 +890,7 @@ func writeEscaped(out *strings.Builder, text string, place writePlace, linkNext 
 		case '<':
 			if rest != "" {
 				next := rest[0]
-				if isASCIIAlphaByte(next) || next == '/' || next == '!' || next == '?' {
+				if mdlex.IsASCIIAlpha(next) || next == '/' || next == '!' || next == '?' {
 					escape = true
 				} else {
 					run := rest
@@ -934,7 +935,7 @@ func escapeInfoString(info string) string {
 			continue
 		}
 		escape := false
-		if ch == '\\' && rest != "" && isASCIIPunctByte(rest[0]) {
+		if ch == '\\' && rest != "" && mdlex.IsASCIIPunct(rest[0]) {
 			escape = true
 		} else if ch == '&' && namesACharacter(rest) {
 			escape = true
@@ -952,7 +953,7 @@ func namesACharacter(rest string) bool {
 		rest = trimmed
 	}
 	n := 0
-	for n < len(rest) && isASCIIAlnumByte(rest[n]) {
+	for n < len(rest) && mdlex.IsASCIIAlnum(rest[n]) {
 		n++
 	}
 	return n > 0 && n < len(rest) && rest[n] == ';'
@@ -984,7 +985,7 @@ func guardedLines(text string, held []int) []string {
 			return true
 		}
 		n := 0
-		for n < len(rest) && (isASCIIAlnumByte(rest[n]) || rest[n] == '-') {
+		for n < len(rest) && (mdlex.IsASCIIAlnum(rest[n]) || rest[n] == '-') {
 			n++
 		}
 		if n == 0 {
@@ -1144,12 +1145,12 @@ func pointedAutolink(target, title string, content []parser.Inline) (string, boo
 	text := content[0].Text
 	if text == target {
 		scheme, rest, ok := strings.Cut(target, ":")
-		if !ok || len(scheme) < 2 || len(scheme) > 32 || !isASCIIAlphaByte(scheme[0]) {
+		if !ok || len(scheme) < 2 || len(scheme) > 32 || !mdlex.IsASCIIAlpha(scheme[0]) {
 			return "", false
 		}
 		for i := range len(scheme) {
 			b := scheme[i]
-			if !isASCIIAlnumByte(b) && b != '+' && b != '.' && b != '-' {
+			if !mdlex.IsASCIIAlnum(b) && b != '+' && b != '.' && b != '-' {
 				return "", false
 			}
 		}
@@ -1171,17 +1172,17 @@ func pointedAutolink(target, title string, content []parser.Inline) (string, boo
 	}
 	for i := range len(name) {
 		b := name[i]
-		if !isASCIIAlnumByte(b) && b != '.' && b != '_' && b != '+' && b != '-' {
+		if !mdlex.IsASCIIAlnum(b) && b != '.' && b != '_' && b != '+' && b != '-' {
 			return "", false
 		}
 	}
 	for part := range strings.SplitSeq(host, ".") {
-		if len(part) < 1 || len(part) > 63 || !isASCIIAlnumByte(part[0]) || !isASCIIAlnumByte(part[len(part)-1]) {
+		if len(part) < 1 || len(part) > 63 || !mdlex.IsASCIIAlnum(part[0]) || !mdlex.IsASCIIAlnum(part[len(part)-1]) {
 			return "", false
 		}
 		for i := range len(part) {
 			b := part[i]
-			if !isASCIIAlnumByte(b) && b != '-' {
+			if !mdlex.IsASCIIAlnum(b) && b != '-' {
 				return "", false
 			}
 		}
@@ -1271,11 +1272,6 @@ func allByte(s string, b byte) bool {
 		}
 	}
 	return len(s) > 0
-}
-
-func isASCIIPunctByte(b byte) bool {
-	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') ||
-		(b >= '[' && b <= '`') || (b >= '{' && b <= '~')
 }
 
 // AST equality & cloning helpers.

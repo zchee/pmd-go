@@ -263,23 +263,6 @@ func TestCommonMarkExamplesMatchReadings(t *testing.T) {
 			if errs := parser.Check(doc); len(errs) > 0 {
 				got += " " + errs[0].Code
 			}
-			// Cross-check against compile's block parser in PMD mode.
-			body := strings.TrimSuffix(ex, "\n") + "\n"
-			res := parseBlocks(body, 5, parseMode{
-				pmdMode:     true,
-				gfmTables:   true,
-				gfmStrike:   true,
-				gfmTasklist: true,
-			})
-			if res.err != nil {
-				t.Errorf("example %d: compile parseBlocks error: %v\nmarkdown: %q", i+1, res.err, ex)
-			} else {
-				gotParser := outlineBlocks(doc.Body)
-				gotCompile := outlineBlocks(res.blocks)
-				if gotParser != gotCompile {
-					t.Errorf("example %d: outline mismatch\n  markdown: %q\n  parser:   %s\n  compile:  %s", i+1, ex, gotParser, gotCompile)
-				}
-			}
 		}
 		if got != want {
 			t.Errorf("example %d: reading = %q, want %q\n  markdown: %q", i+1, got, want, ex)

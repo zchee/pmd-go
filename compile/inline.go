@@ -2,18 +2,14 @@ package compile
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/ucd16"
 	"github.com/zchee/pmd-go/parser"
 )
 
-const (
-	maxInlineDepth = 32
-	maxLinkParens  = 8
-	maxLabelChars  = 999
-)
+const maxInlineDepth = 32
 
 type defStore struct {
 	list  []parser.Definition
@@ -25,10 +21,10 @@ func newDefStore() *defStore {
 }
 
 func (d *defStore) get(label string) (string, string, bool) {
-	if len(label) > 4*maxLabelChars {
+	if len(label) > 4*mdlex.MaxLabelChars {
 		return "", "", false
 	}
-	idx, ok := d.first[normalizeLabel(label)]
+	idx, ok := d.first[mdlex.NormalizeLabel(label)]
 	if !ok {
 		return "", "", false
 	}
@@ -39,11 +35,11 @@ func (d *defStore) get(label string) (string, string, bool) {
 func (d *defStore) leading(text string, line int) int {
 	at := 0
 	for {
-		label, target, title, end, ok := parseDefinitionAt(text, at)
+		label, target, title, end, ok := mdlex.ParseDefinition(text, at)
 		if !ok {
 			break
 		}
-		key := normalizeLabel(label)
+		key := mdlex.NormalizeLabel(label)
 		first := 0
 		if idx, exists := d.first[key]; exists {
 			first = d.list[idx].Line
@@ -63,282 +59,6 @@ func (d *defStore) leading(text string, line int) int {
 	return at
 }
 
-func normalizeLabel(label string) string {
-	var out strings.Builder
-	out.Grow(len(label))
-	first := true
-	inWord := false
-	start := 0
-	flush := func(end int) {
-		if !inWord {
-			return
-		}
-		if !first {
-			out.WriteByte(' ')
-		}
-		first = false
-		for _, r := range label[start:end] {
-			foldLabelRune(&out, r)
-		}
-		inWord = false
-	}
-	for i := range len(label) {
-		c := label[i]
-		if c == ' ' || c == '\t' || c == '\n' {
-			flush(i)
-		} else if !inWord {
-			start = i
-			inWord = true
-		}
-	}
-	flush(len(label))
-	return out.String()
-}
-
-func foldLabelRune(out *strings.Builder, r rune) {
-	switch r {
-	case 'ı':
-		out.WriteRune('ı')
-	case 'ß', 'ẞ':
-		out.WriteString("SS")
-	case 'İ':
-		out.WriteString("I\u0307")
-	case 'ﬀ':
-		out.WriteString("FF")
-	case 'ﬁ':
-		out.WriteString("FI")
-	case 'ﬂ':
-		out.WriteString("FL")
-	case 'ﬃ':
-		out.WriteString("FFI")
-	case 'ﬄ':
-		out.WriteString("FFL")
-	case 'ﬅ', 'ﬆ':
-		out.WriteString("ST")
-	case 'ŉ':
-		out.WriteString("\u02BCN")
-	case 'ǰ':
-		out.WriteString("J\u030C")
-	case 'ΐ':
-		out.WriteString("\u0399\u0308\u0301")
-	case 'ΰ':
-		out.WriteString("\u03A5\u0308\u0301")
-	case 'և':
-		out.WriteString("\u0535\u0552")
-	case 'ẖ':
-		out.WriteString("H\u0331")
-	case 'ẗ':
-		out.WriteString("T\u0308")
-	case 'ẘ':
-		out.WriteString("W\u030A")
-	case 'ẙ':
-		out.WriteString("Y\u030A")
-	case 'ẚ':
-		out.WriteString("A\u02BE")
-	case 'ὐ':
-		out.WriteString("\u03A5\u0313")
-	case 'ὒ':
-		out.WriteString("\u03A5\u0313\u0300")
-	case 'ὔ':
-		out.WriteString("\u03A5\u0313\u0301")
-	case 'ὖ':
-		out.WriteString("\u03A5\u0313\u0342")
-	default:
-		out.WriteRune(unicode.ToUpper(unicode.ToLower(r)))
-	}
-}
-
-func labelAt(src string, at int) (int, bool) {
-	if at >= len(src) || src[at] != '[' {
-		return 0, false
-	}
-	i := at + 1
-	chars := 0
-	blank := true
-	for i < len(src) {
-		c := src[i]
-		switch c {
-		case ']':
-			if blank {
-				return 0, false
-			}
-			return i + 1, true
-		case '[':
-			return 0, false
-		case '\\':
-			if i+1 < len(src) && (src[i+1] == '[' || src[i+1] == ']' || src[i+1] == '\\') {
-				i += 2
-				chars += 2
-				blank = false
-				if chars > maxLabelChars {
-					return 0, false
-				}
-				continue
-			}
-			chars++
-			blank = false
-			i++
-		default:
-			if c&0xC0 != 0x80 {
-				chars++
-			}
-			if c != ' ' && c != '\t' && c != '\n' {
-				blank = false
-			}
-			i++
-		}
-		if chars > maxLabelChars {
-			return 0, false
-		}
-	}
-	return 0, false
-}
-
-func parseDefinitionAt(text string, at int) (label, target, title string, next int, ok bool) {
-	blanks := func(p int) int {
-		for p < len(text) && (text[p] == ' ' || text[p] == '\t') {
-			p++
-		}
-		return p
-	}
-	lineEnd := func(p int) (int, bool) {
-		e := blanks(p)
-		if e == len(text) {
-			return e, true
-		}
-		if text[e] == '\n' {
-			return e + 1, true
-		}
-		return 0, false
-	}
-	start := blanks(at)
-	closeIdx, ok := labelAt(text, start)
-	if !ok || closeIdx >= len(text) || text[closeIdx] != ':' {
-		return "", "", "", 0, false
-	}
-	from := skipBlank(text, closeIdx+1)
-	target, end, ok := targetAt(text, from)
-	if !ok || end == from {
-		return "", "", "", 0, false
-	}
-	label = text[start+1 : closeIdx-1]
-	after := skipBlank(text, end)
-	if after > end {
-		if t, tClose, tok := titleAt(text, after); tok {
-			if n, nok := lineEnd(tClose); nok {
-				return label, target, t, n, true
-			}
-		}
-	}
-	if n, nok := lineEnd(end); nok {
-		return label, target, "", n, true
-	}
-	return "", "", "", 0, false
-}
-
-func skipBlank(s string, at int) int {
-	for at < len(s) && (s[at] == ' ' || s[at] == '\t') {
-		at++
-	}
-	if at < len(s) && s[at] == '\n' {
-		at++
-		for at < len(s) && (s[at] == ' ' || s[at] == '\t') {
-			at++
-		}
-	}
-	return at
-}
-
-func targetAt(s string, at int) (string, int, bool) {
-	if at < len(s) && s[at] == '<' {
-		i := at + 1
-		for i < len(s) {
-			c := s[i]
-			switch c {
-			case '>':
-				return ucd16.Unescape(s[at+1 : i]), i + 1, true
-			case '<', '\n':
-				return "", 0, false
-			case '\\':
-				if i+1 < len(s) && isASCIIPunctByte(s[i+1]) {
-					i += 2
-				} else {
-					i++
-				}
-			default:
-				i++
-			}
-		}
-		return "", 0, false
-	}
-	i := at
-	depth := 0
-	for i < len(s) {
-		c := s[i]
-		if c == '\\' && i+1 < len(s) && isASCIIPunctByte(s[i+1]) {
-			i += 2
-			continue
-		}
-		if c == '(' {
-			depth++
-			if depth > maxLinkParens {
-				return "", 0, false
-			}
-			i++
-			continue
-		}
-		if c == ')' {
-			if depth == 0 {
-				break
-			}
-			depth--
-			i++
-			continue
-		}
-		if c <= ' ' || c == 0x7f {
-			break
-		}
-		i++
-	}
-	if depth != 0 {
-		return "", 0, false
-	}
-	return ucd16.Unescape(s[at:i]), i, true
-}
-
-func titleAt(s string, at int) (string, int, bool) {
-	if at >= len(s) {
-		return "", 0, false
-	}
-	var closeCh byte
-	switch s[at] {
-	case '"':
-		closeCh = '"'
-	case '\'':
-		closeCh = '\''
-	case '(':
-		closeCh = ')'
-	default:
-		return "", 0, false
-	}
-	i := at + 1
-	for i < len(s) {
-		c := s[i]
-		if c == '\\' && i+1 < len(s) && isASCIIPunctByte(s[i+1]) {
-			i += 2
-			continue
-		}
-		if c == closeCh {
-			return ucd16.Unescape(s[at+1 : i]), i + 1, true
-		}
-		if closeCh == ')' && c == '(' {
-			return "", 0, false
-		}
-		i++
-	}
-	return "", 0, false
-}
-
 type inlineNodeKind uint8
 
 const (
@@ -352,7 +72,6 @@ type openerKind uint8
 const (
 	openLink openerKind = iota
 	openImage
-	openDirective
 )
 
 type inlineNode struct {
@@ -365,18 +84,13 @@ type inlineNode struct {
 	canOpen  bool
 	canClose bool
 	opener   openerKind
-	dirName  string
 }
 
 func (n inlineNode) openerLiteral() string {
-	switch n.opener {
-	case openLink:
-		return "["
-	case openImage:
+	if n.opener == openImage {
 		return "!["
-	default:
-		return ":" + n.dirName + "["
 	}
+	return "["
 }
 
 type bracketEntry struct {
@@ -387,9 +101,8 @@ type bracketEntry struct {
 }
 
 type inlineOptions struct {
-	pmdMode   bool
 	gfmStrike bool
-	footnotes map[string]string // raw label -> directive id (markdown mode only)
+	footnotes map[string]string // raw label -> directive id
 }
 
 func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inline {
@@ -399,7 +112,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 	var text strings.Builder
 	textTrimFloor := 0
 	var noCloser []bool
-	var missing htmlMissing
+	var missing mdlex.HTMLMissing
 	pos := 0
 
 	flushText := func() {
@@ -445,7 +158,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 					}
 					continue
 				}
-				if isASCIIPunctByte(next) {
+				if mdlex.IsASCIIPunct(next) {
 					text.WriteByte(next)
 					textTrimFloor = text.Len()
 					pos += 2
@@ -533,7 +246,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 				pos += n
 				continue
 			}
-			if n, ok := matchInlineHTML(src, pos, &missing); ok {
+			if n, ok := mdlex.HTMLInline(src, pos, &missing); ok {
 				flushText()
 				nodes = append(nodes, inlineNode{
 					kind:   nodeInline,
@@ -589,12 +302,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 				end++
 			}
 			run := end - pos
-			if !opts.pmdMode && !opts.gfmStrike {
-				text.WriteString(src[pos:end])
-				pos = end
-				continue
-			}
-			if run > 2 {
+			if !opts.gfmStrike || run > 2 {
 				text.WriteString(src[pos:end])
 				pos = end
 				continue
@@ -603,9 +311,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			bCh, bHas := decodeBefore(src, pos)
 			aCh, aHas := decodeAt(src, end)
 			var canOpen, canClose bool
-			if opts.pmdMode {
-				canOpen, canClose = parser.Flanking('*', bCh, aCh)
-			} else if run == 1 {
+			if run == 1 {
 				// Single tilde in GFM uses underscore-like intraword rule.
 				canOpen, canClose = parser.Flanking('_', bCh, aCh)
 			} else {
@@ -634,40 +340,9 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			text.WriteByte('!')
 			pos++
 
-		case ':':
-			if opts.pmdMode {
-				n := directiveNameLen(src[pos+1:])
-				if n > 0 {
-					name := src[pos+1 : pos+1+n]
-					after := pos + 1 + n
-					if after < len(src) && src[after] == '[' {
-						flushText()
-						opens(len(nodes), after+1)
-						nodes = append(nodes, inlineNode{kind: nodeOpen, opener: openDirective, dirName: name})
-						pos = after + 1
-						continue
-					}
-					if after < len(src) && src[after] == '{' {
-						if attrs, end, ok := parseAttrsAt(src[after:]); ok {
-							flushText()
-							deepen(1)
-							nodes = append(nodes, inlineNode{
-								kind:   nodeInline,
-								depth:  1,
-								inline: parser.Inline{Kind: parser.InlineDirective, Name: name, Attrs: attrs},
-							})
-							pos = after + end
-							continue
-						}
-					}
-				}
-			}
-			text.WriteByte(':')
-			pos++
-
 		case '[':
-			// Footnote reference in Markdown mode: [^label]
-			if !opts.pmdMode && len(opts.footnotes) > 0 && pos+1 < len(src) && src[pos+1] == '^' {
+			// Footnote reference: [^label]
+			if len(opts.footnotes) > 0 && pos+1 < len(src) && src[pos+1] == '^' {
 				if closeIdx := strings.IndexByte(src[pos+2:], ']'); closeIdx > 0 {
 					label := src[pos+2 : pos+2+closeIdx]
 					if !strings.ContainsAny(label, "[\n") {
@@ -727,33 +402,10 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			var nextPos int
 
 			switch opNode.opener {
-			case openDirective:
-				if allowed && pos+1 < len(src) && src[pos+1] == '{' {
-					if attrs, aEnd, ok := parseAttrsAt(src[pos+1:]); ok {
-						inner := resolveEmphasis(nodes[br.node+1:], opts)
-						closedInline = parser.Inline{
-							Kind:    parser.InlineDirective,
-							Name:    opNode.dirName,
-							Attrs:   attrs,
-							Content: inner,
-						}
-						nextPos = pos + 1 + aEnd
-						matched = true
-					}
-				} else if allowed {
-					inner := resolveEmphasis(nodes[br.node+1:], opts)
-					closedInline = parser.Inline{
-						Kind:    parser.InlineDirective,
-						Name:    opNode.dirName,
-						Content: inner,
-					}
-					nextPos = pos + 1
-					matched = true
-				}
 			case openLink, openImage:
 				if allowed && pos+1 < len(src) && src[pos+1] == '(' {
 					if target, title, endPos, ok := parseInlineLinkTail(src, pos+2); ok {
-						inner := resolveEmphasis(nodes[br.node+1:], opts)
+						inner := resolveEmphasis(nodes[br.node+1:])
 						if opNode.opener == openLink {
 							closedInline = parser.Inline{
 								Kind:    parser.InlineLink,
@@ -785,7 +437,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 								refEnd = pos + 3
 								hasRef = true
 							}
-						} else if lEnd, lok := labelAt(src, pos+1); lok {
+						} else if lEnd, lok := mdlex.LabelAt(src, pos+1); lok {
 							// Full reference link: [foo][bar]
 							refLabel = src[pos+2 : lEnd-1]
 							refEnd = lEnd
@@ -799,7 +451,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 					}
 					if hasRef {
 						if target, title, dok := defs.get(refLabel); dok {
-							inner := resolveEmphasis(nodes[br.node+1:], opts)
+							inner := resolveEmphasis(nodes[br.node+1:])
 							if opNode.opener == openLink {
 								closedInline = parser.Inline{
 									Kind:    parser.InlineLink,
@@ -859,7 +511,7 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			inline: parser.Inline{Kind: parser.InlineText, Text: nodes[br.node].openerLiteral()},
 		}
 	}
-	return resolveEmphasis(nodes, opts)
+	return resolveEmphasis(nodes)
 }
 
 func findCodeClose(src string, start, ticks int) (int, bool) {
@@ -882,21 +534,21 @@ func findCodeClose(src string, start, ticks int) (int, bool) {
 }
 
 func parseInlineLinkTail(src string, from int) (target, title string, end int, ok bool) {
-	i := skipBlank(src, from)
+	i := mdlex.SkipBlank(src, from)
 	if i < len(src) && src[i] == ')' {
 		return "", "", i + 1, true
 	}
-	t, afterTarget, tok := targetAt(src, i)
+	t, afterTarget, tok := mdlex.TargetAt(src, i)
 	if !tok {
 		return "", "", 0, false
 	}
-	afterSpace := skipBlank(src, afterTarget)
+	afterSpace := mdlex.SkipBlank(src, afterTarget)
 	if afterSpace < len(src) && src[afterSpace] == ')' {
 		return t, "", afterSpace + 1, true
 	}
 	if afterSpace > afterTarget {
-		if ttl, afterTitle, ttlOK := titleAt(src, afterSpace); ttlOK {
-			fin := skipBlank(src, afterTitle)
+		if ttl, afterTitle, ttlOK := mdlex.TitleAt(src, afterSpace); ttlOK {
+			fin := mdlex.SkipBlank(src, afterTitle)
 			if fin < len(src) && src[fin] == ')' {
 				return t, ttl, fin + 1, true
 			}
@@ -926,11 +578,11 @@ func matchAutolink(src string, pos int) (addr string, length int, isMail bool, o
 	}
 	inner := s[1:end]
 	if scheme, _, hasColon := strings.Cut(inner, ":"); hasColon {
-		if len(scheme) >= 2 && len(scheme) <= 32 && isASCIIAlphaByte(scheme[0]) {
+		if len(scheme) >= 2 && len(scheme) <= 32 && mdlex.IsASCIIAlpha(scheme[0]) {
 			valid := true
 			for i := range len(scheme) {
 				b := scheme[i]
-				if !isASCIIAlnumByte(b) && b != '+' && b != '.' && b != '-' {
+				if !mdlex.IsASCIIAlnum(b) && b != '+' && b != '.' && b != '-' {
 					valid = false
 					break
 				}
@@ -954,17 +606,17 @@ func isValidAutolinkEmail(local, host string) bool {
 	}
 	for i := range len(local) {
 		b := local[i]
-		if !isASCIIAlnumByte(b) && !strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", rune(b)) {
+		if !mdlex.IsASCIIAlnum(b) && !strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", rune(b)) {
 			return false
 		}
 	}
 	for part := range strings.SplitSeq(host, ".") {
-		if len(part) == 0 || len(part) > 63 || !isASCIIAlnumByte(part[0]) || !isASCIIAlnumByte(part[len(part)-1]) {
+		if len(part) == 0 || len(part) > 63 || !mdlex.IsASCIIAlnum(part[0]) || !mdlex.IsASCIIAlnum(part[len(part)-1]) {
 			return false
 		}
 		for i := range len(part) {
 			b := part[i]
-			if !isASCIIAlnumByte(b) && b != '-' {
+			if !mdlex.IsASCIIAlnum(b) && b != '-' {
 				return false
 			}
 		}
@@ -972,7 +624,7 @@ func isValidAutolinkEmail(local, host string) bool {
 	return true
 }
 
-func resolveEmphasis(nodes []inlineNode, opts inlineOptions) []parser.Inline {
+func resolveEmphasis(nodes []inlineNode) []parser.Inline {
 	out := make([]inlineNode, 0, len(nodes))
 	// floor[mark][canOpen][origMod3]
 	var floor [3][2][3]int
