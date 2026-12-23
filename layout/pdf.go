@@ -1045,7 +1045,7 @@ func blockPlainText(blocks []parser.Block, out *strings.Builder) {
 		b := &blocks[i]
 		switch b.Kind {
 		case parser.BlockHeading, parser.BlockParagraph:
-			appendLine(textOfInlines(b.Content))
+			appendLine(parser.TextOf(b.Content))
 		case parser.BlockCode, parser.BlockHTML:
 			appendLine(strings.TrimRight(b.Text, " \t\r\n"))
 		case parser.BlockQuote, parser.BlockDirective:
@@ -1077,7 +1077,7 @@ func blockPlainText(blocks []parser.Block, out *strings.Builder) {
 			for r := range allRows {
 				cells := make([]string, len(allRows[r].Cells))
 				for c, cell := range allRows[r].Cells {
-					cells[c] = textOfInlines(cell.Content)
+					cells[c] = parser.TextOf(cell.Content)
 				}
 				appendLine(strings.Join(cells, " | "))
 			}
@@ -1159,7 +1159,7 @@ func writeOutline(objs *pdfObjects, headings []parser.Heading, places []outlineP
 		if p.heading < 0 || p.heading >= len(headings) {
 			continue
 		}
-		raw := textOfInlines(headings[p.heading].Content)
+		raw := parser.TextOf(headings[p.heading].Content)
 		title := strings.TrimSpace(strings.ReplaceAll(raw, string(objectChar), ""))
 		if title != "" {
 			entries = append(entries, outlineEntry{

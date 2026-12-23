@@ -301,7 +301,7 @@ func (t *tagTree) blocks(parent int, blocks []parser.Block) {
 		case parser.BlockRule:
 		case parser.BlockDirective:
 			if b.Name == "table" {
-				if tbl, ok := readDirectiveTable(line, b.Attrs, b.Children); ok {
+				if tbl, err := parser.ReadTable(line, b.Attrs, b.Children); err == nil {
 					elem := t.table(parent, tbl)
 					t.lang(elem, b.Attrs)
 					continue
@@ -311,7 +311,7 @@ func (t *tagTree) blocks(parent int, blocks []parser.Block) {
 			t.lang(part, b.Attrs)
 			t.blocks(part, b.Children)
 		case parser.BlockTable:
-			if tbl := readBareTable(b); tbl != nil {
+			if tbl, ok := parser.BareTable(b); ok {
 				t.table(parent, tbl)
 			}
 		}
@@ -327,7 +327,8 @@ func (t *tagTree) table(parent int, tbl *parser.Table) int {
 		}
 	}
 	addCaption(true)
-	spans, hasSpans := tableSpans(tbl)
+	spans, err := tbl.Spans()
+	hasSpans := err == nil && spans != nil
 	parts := [2]struct {
 		tag  string
 		rows []parser.TableRow
@@ -540,242 +541,4 @@ func collectSaid(inlines []parser.Inline, out *[]string) {
 			collectSaid(in.Content, out)
 		}
 	}
-}
-
-// textOfInlines flattens inline AST nodes into plain text matching PMD's quote
-// matching rules.
-func textOfInlines(inlines []parser.Inline) string {
-	var out strings.Builder
-	collectInlineText(inlines, &out)
-	return strings.TrimRight(out.String(), " ")
-}
-
-func pushPlainRune(out *strings.Builder, r rune) {
-	if r == ' ' || r == '\t' || r == '\n' {
-		s := out.String()
-		if len(s) > 0 {
-			last := s[len(s)-1]
-			if last != ' ' && last != '\n' {
-				out.WriteByte(' ')
-			}
-		}
-		return
-	}
-	out.WriteRune(r)
-}
-
-func collectInlineText(inlines []parser.Inline, out *strings.Builder) {
-	for i := range inlines {
-		in := &inlines[i]
-		switch in.Kind {
-		case parser.InlineText, parser.InlineCode, parser.InlineHTML:
-			for _, r := range in.Text {
-				pushPlainRune(out, r)
-			}
-		case parser.InlineEmph, parser.InlineStrong, parser.InlineStrike, parser.InlineLink:
-			collectInlineText(in.Content, out)
-		case parser.InlineImage:
-			out.WriteRune(objectChar)
-		case parser.InlineDirective:
-			switch in.Name {
-			case "page", "field", "check", "choice":
-				out.WriteRune(objectChar)
-			default:
-				collectInlineText(in.Content, out)
-			}
-		case parser.InlineSoftBreak:
-			pushPlainRune(out, ' ')
-		case parser.InlineHardBreak:
-			s := out.String()
-			if strings.HasSuffix(s, " ") {
-				out.Reset()
-				out.WriteString(s[:len(s)-1])
-			}
-			out.WriteByte('\n')
-		}
-	}
-}
-
-// readBareTable extracts a parser.Table view from a BlockTable node.
-func readBareTable(b *parser.Block) *parser.Table {
-	if b.Kind != parser.BlockTable {
-		return nil
-	}
-	return &parser.Table{
-		Line:  b.Line,
-		Align: b.Align,
-		Head:  b.Head,
-		Rows:  b.Rows,
-	}
-}
-
-// readDirectiveTable extracts a parser.Table from a `table` directive's
-// children when they form a structurally valid table directive.
-func readDirectiveTable(_ int, attrs parser.Attrs, children []parser.Block) (*parser.Table, bool) {
-	var (
-		colCount int
-		colNames map[string]struct{}
-		tbl      *parser.Table
-		caption  *parser.Caption
-	)
-	for i := range children {
-		child := &children[i]
-		switch child.Kind {
-		case parser.BlockDirective:
-			if child.Name != "column" || tbl != nil || caption != nil || child.Attrs.HasID {
-				return nil, false
-			}
-			if name, ok := child.Attrs.Get("name"); ok {
-				if !isTableIdent(name) {
-					return nil, false
-				}
-				if colNames == nil {
-					colNames = make(map[string]struct{})
-				}
-				if _, dup := colNames[name]; dup {
-					return nil, false
-				}
-				colNames[name] = struct{}{}
-			}
-			colCount++
-		case parser.BlockTable:
-			if tbl != nil {
-				return nil, false
-			}
-			tbl = readBareTable(child)
-		case parser.BlockParagraph:
-			if caption != nil {
-				return nil, false
-			}
-			caption = &parser.Caption{
-				Line:    child.Line,
-				Content: child.Content,
-				Above:   tbl == nil,
-			}
-		default:
-			return nil, false
-		}
-	}
-	if tbl == nil {
-		return nil, false
-	}
-	width := len(tbl.Align)
-	if colCount > 0 && colCount != width {
-		return nil, false
-	}
-	headerCols := 0
-	if raw, ok := attrs.Get("header-columns"); ok {
-		n, ok := parseBoundedCount(raw, width)
-		if !ok {
-			return nil, false
-		}
-		headerCols = n
-	}
-	tbl.Caption = caption
-	tbl.HeaderColumns = headerCols
-	return tbl, true
-}
-
-func isTableIdent(s string) bool {
-	if len(s) == 0 || s[0] < 'a' || s[0] > 'z' {
-		return false
-	}
-	for i := range len(s) {
-		b := s[i]
-		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_') {
-			return false
-		}
-	}
-	return true
-}
-
-func parseBoundedCount(s string, maxVal int) (int, bool) {
-	if len(s) == 0 || len(s) > 9 {
-		return 0, false
-	}
-	if len(s) > 1 && s[0] == '0' {
-		return 0, false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil || n > maxVal {
-		return 0, false
-	}
-	return n, true
-}
-
-// tableSpans computes merged cell spans for tbl when any cell joins a neighbor.
-// It returns (nil, false) when no cells join or the joins are invalid.
-func tableSpans(tbl *parser.Table) (*parser.Spans, bool) {
-	hasJoin := func(rows []parser.TableRow) bool {
-		for i := range rows {
-			for j := range rows[i].Cells {
-				if rows[i].Cells[j].Join != parser.JoinNone {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	if !hasJoin(tbl.Head) && !hasJoin(tbl.Rows) {
-		return nil, false
-	}
-	width := len(tbl.Align)
-	head, ok := rowSpans(tbl.Head, width)
-	if !ok {
-		return nil, false
-	}
-	rows, ok := rowSpans(tbl.Rows, width)
-	if !ok {
-		return nil, false
-	}
-	return &parser.Spans{Head: head, Rows: rows}, true
-}
-
-func rowSpans(rows []parser.TableRow, width int) ([][]parser.Span, bool) {
-	type coord struct{ row, col int }
-	owners := make([]coord, 0, len(rows)*width)
-	spans := make([][]parser.Span, len(rows))
-	for i := range rows {
-		spans[i] = make([]parser.Span, width)
-	}
-	places := make([]int64, len(rows)*width)
-	for r := range rows {
-		row := &rows[r]
-		for c := range row.Cells {
-			var owner coord
-			switch row.Cells[c].Join {
-			case parser.JoinNone:
-				owner = coord{r, c}
-			case parser.JoinBefore:
-				if c == 0 {
-					return nil, false
-				}
-				owner = owners[r*width+c-1]
-			case parser.JoinAbove:
-				if r == 0 {
-					return nil, false
-				}
-				owner = owners[(r-1)*width+c]
-			}
-			owners = append(owners, owner)
-			sp := &spans[owner.row][owner.col]
-			sp.Cols = max(sp.Cols, c-owner.col+1)
-			sp.Rows = max(sp.Rows, r-owner.row+1)
-			places[owner.row*width+owner.col]++
-		}
-	}
-	for r := range rows {
-		for c := range width {
-			sp := spans[r][c]
-			if int64(sp.Cols)*int64(sp.Rows) != places[r*width+c] {
-				return nil, false
-			}
-		}
-	}
-	return spans, true
 }

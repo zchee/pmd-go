@@ -1356,3 +1356,47 @@ func TestZeroSizeRunAndInvalidInputs(t *testing.T) {
 		t.Fatalf("expected bad-image for 0x0 JPEG, got %v", ferr)
 	}
 }
+
+func TestInvalidTableColumnFallsBackToDiv(t *testing.T) {
+	doc := &parser.Document{
+		Body: []parser.Block{
+			{
+				Line:  1,
+				Kind:  parser.BlockDirective,
+				Name:  "table",
+				Attrs: parser.Attrs{Pairs: []parser.Entry{{Key: "lang", Value: "en"}}},
+				Children: []parser.Block{
+					{
+						Line:  2,
+						Kind:  parser.BlockDirective,
+						Name:  "column",
+						Attrs: parser.Attrs{Pairs: []parser.Entry{{Key: "type", Value: "bogus"}}},
+					},
+					{
+						Line:  3,
+						Kind:  parser.BlockTable,
+						Align: []parser.Align{parser.AlignLeft},
+						Head:  []parser.TableRow{{Line: 3, Cells: []parser.Cell{{Content: []parser.Inline{{Kind: parser.InlineText, Text: "H"}}}}}},
+						Rows:  []parser.TableRow{{Line: 5, Cells: []parser.Cell{{Content: []parser.Inline{{Kind: parser.InlineText, Text: "v"}}}}}},
+					},
+				},
+			},
+		},
+	}
+	tree := newTagTree(doc)
+	cellElem, ok := tree.part(Part{Kind: PartCell, Line: 2, Cell: 0})
+	if !ok {
+		t.Fatal("expected table inside Div fallback to keep its cell")
+	}
+	tree.mark(cellElem, 0, 0)
+	var objs pdfObjects
+	p0 := objs.reserve()
+	root, ok := tree.write(&objs, []int{p0}, [][]int{{cellElem}}, nil)
+	if !ok || root == 0 {
+		t.Fatal("expected non-empty structure tree")
+	}
+	joined := string(bytes.Join(objs.bodies[1:], []byte("\n")))
+	if !strings.Contains(joined, "/S /Div") || !strings.Contains(joined, "/Lang (en)") {
+		t.Fatalf("expected invalid table directive to fall back to /Div:\n%s", joined)
+	}
+}
