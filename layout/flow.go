@@ -428,7 +428,15 @@ func (f *flow) boxed(line int, st *style.Style, a area, content func(area) error
 		}
 		count := int64(st.ColumnCount)
 		gap := st.ResolvedColumnGap()
-		colWidth := max(divEuclid(width-(count-1)*gap, count), 0)
+		var colWidth Units
+		if gap > 0 {
+			hi, totalGap := bits.Mul64(uint64(count-1), uint64(gap))
+			if width > 0 && hi == 0 && totalGap < uint64(width) {
+				colWidth = divEuclid(width-Units(totalGap), count)
+			}
+		} else if gap == 0 {
+			colWidth = max(divEuclid(width, count), 0)
+		}
 		f.columns = append(f.columns, columnsInfo{
 			count:   int(st.ColumnCount),
 			step:    colWidth + gap,
@@ -1791,15 +1799,19 @@ func fillColumn(rows []row, sets []columnsInfo, start, limit int, room Units) fi
 		}
 	}
 	reach, to := used, next
+	peak := used
 	for {
 		reach += need(to, reach)
+		if reach > peak {
+			peak = reach
+		}
 		to++
 		if to == limit || rows[to].cut != cutForbidden {
 			break
 		}
 	}
 	if hasBest {
-		return filledColumn{start: start, end: bestEnd, extent: bestUsed, hasMore: true, more: reach}
+		return filledColumn{start: start, end: bestEnd, extent: bestUsed, hasMore: true, more: peak}
 	}
 	return filledColumn{
 		start:   start,
@@ -1808,7 +1820,7 @@ func fillColumn(rows []row, sets []columnsInfo, start, limit int, room Units) fi
 		over:    true,
 		page:    to < limit && rows[to].cut == cutPage,
 		hasMore: true,
-		more:    reach,
+		more:    peak,
 	}
 }
 
@@ -1853,7 +1865,7 @@ func balancedColumns(rows []row, sets []columnsInfo, start, end, count int, room
 				minMore = c.more
 			}
 		}
-		if !hasMin {
+		if !hasMin || minMore <= height {
 			return nil, false
 		}
 		height = minMore
