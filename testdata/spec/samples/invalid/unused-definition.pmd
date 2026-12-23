@@ -1,0 +1,9 @@
+%PMD-0.1
+%PMD:meta
+title: Invalid sample
+%PMD:body
+Read [the specification][spec] first.
+
+[spec]: https://example.org/spec
+[old]: https://example.org/old "Nothing names this"
+%PMD:end
