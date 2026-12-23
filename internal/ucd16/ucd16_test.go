@@ -151,10 +151,25 @@ func TestLineBreaksBasic(t *testing.T) {
 			t.Fatalf("idx %d: got %+v, want %+v", i, got[i], want[i])
 		}
 	}
+	// Verify Unicode 15.0.0 behavior (no LB20a): break between '-' and '>'.
+	arrow := LineBreaks(" -> ")
+	wantArrow := []BreakOpportunity{
+		{Pos: 1, Kind: BreakAllowed},
+		{Pos: 2, Kind: BreakAllowed},
+		{Pos: 4, Kind: BreakMandatory},
+	}
+	if len(arrow) != len(wantArrow) {
+		t.Fatalf("arrow got %+v, want %+v", arrow, wantArrow)
+	}
+	for i := range wantArrow {
+		if arrow[i] != wantArrow[i] {
+			t.Fatalf("arrow idx %d: got %+v, want %+v", i, arrow[i], wantArrow[i])
+		}
+	}
 }
 
-func TestLineBreaksUnicode16(t *testing.T) {
-	const path = "/Users/zchee/.gemini/antigravity-cli/brain/9c1e8735-cc8a-4db6-a03d-5ee68784312a/scratch/LineBreakTest.txt"
+func TestLineBreaksUnicode15(t *testing.T) {
+	const path = "/Users/zchee/.gemini/antigravity-cli/brain/9c1e8735-cc8a-4db6-a03d-5ee68784312a/scratch/ucd15/LineBreakTest.txt"
 	f, err := os.Open(path)
 	if err != nil {
 		t.Skipf("LineBreakTest.txt not present: %v", err)
@@ -219,6 +234,6 @@ func TestLineBreaksUnicode16(t *testing.T) {
 		}
 	}
 	if failed > 0 {
-		t.Fatalf("%d / %d Unicode 16.0.0 LineBreakTest cases failed", failed, total)
+		t.Fatalf("%d / %d Unicode 15.0.0 LineBreakTest cases failed", failed, total)
 	}
 }

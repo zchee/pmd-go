@@ -35,7 +35,7 @@ func lookupLB(r rune) lbClass {
 			return rng.cl
 		}
 	}
-	// Default @missing assignments in Unicode 16.0.0 LineBreak.txt.
+	// Default @missing assignments in Unicode 15.0.0 LineBreak.txt.
 	switch {
 	case cp >= 0x20A0 && cp <= 0x20CF:
 		return lbPR
@@ -50,10 +50,7 @@ func lookupLB(r rune) lbClass {
 	}
 }
 
-func isEAWFWH(r rune) bool { return inRanges(eawFWHRanges, uint32(r)) }
 func isExtPic(r rune) bool { return inRanges(extPicRanges, uint32(r)) }
-func isPi(r rune) bool     { return inRanges(gcPiRanges, uint32(r)) }
-func isPf(r rune) bool     { return inRanges(gcPfRanges, uint32(r)) }
 func isCn(r rune) bool     { return inRanges(gcCnRanges, uint32(r)) }
 
 func isHardBreak(c lbClass) bool {
@@ -68,8 +65,32 @@ func isCP30(c lbClass, eaw bool) bool {
 	return c == lbCP && !eaw
 }
 
-// LineBreaks computes all Unicode 16.0.0 UAX #14 line break opportunities for s,
-// including the mandatory break at len(s) when s is non-empty.
+// isEAWFWH30 reports East_Asian_Width in {F, W, H} using Unicode 15.0.0
+// LineBreak rule LB30 ranges (computed from EastAsianWidth.txt).
+func isEAWFWH30(r rune) bool {
+	cp := uint32(r)
+	return (cp >= 0x1100 && cp <= 0x115F) ||
+		cp == 0x231A || cp == 0x231B ||
+		(cp >= 0x2329 && cp <= 0x232A) ||
+		(cp >= 0x2E80 && cp <= 0x303E) ||
+		(cp >= 0x3040 && cp <= 0xA4CF) ||
+		(cp >= 0xAC00 && cp <= 0xD7A3) ||
+		(cp >= 0xF900 && cp <= 0xFAFF) ||
+		(cp >= 0xFE10 && cp <= 0xFE19) ||
+		(cp >= 0xFE30 && cp <= 0xFE6F) ||
+		(cp >= 0xFF00 && cp <= 0xFF60) ||
+		(cp >= 0xFF61 && cp <= 0xFFDC) ||
+		(cp >= 0xFFE0 && cp <= 0xFFE6) ||
+		(cp >= 0xFFE8 && cp <= 0xFFEE) ||
+		(cp >= 0x1F300 && cp <= 0x1F64F) ||
+		(cp >= 0x1F900 && cp <= 0x1F9FF) ||
+		(cp >= 0x20000 && cp <= 0x3FFFD)
+}
+
+// LineBreaks computes UAX #14 line break opportunities for s using Unicode
+// 15.0.0 rules with SA resolved to AL, matching the reference implementation
+// (pmd-rs pins unicode-linebreak 0.1.5, which targets Unicode 15.0.0) while
+// category and script tables stay pinned to Unicode 16.0.0.
 func LineBreaks(s string) []BreakOpportunity {
 	if len(s) == 0 {
 		return nil
@@ -79,10 +100,8 @@ func LineBreaks(s string) []BreakOpportunity {
 		pos    int
 		r      rune
 		raw    lbClass // original class before LB1 / LB9
-		cls    lbClass // resolved class (after LB1, LB9, LB10)
+		cls    lbClass // resolved class (after LB1)
 		eaw    bool
-		pi     bool
-		pf     bool
 		extPic bool
 		cn     bool
 	}
@@ -92,13 +111,10 @@ func LineBreaks(s string) []BreakOpportunity {
 		r, w := utf8.DecodeRuneInString(s[i:])
 		raw := lookupLB(r)
 		cls := raw
-		// LB1: Assign a line breaking class to each code point of the input.
+		// LB1: Resolve AI, CJ, SA, SG, XX.
+		// Match unicode-linebreak 0.1.5 by tailoring SA to AL.
 		switch cls {
-		case lbAI, lbSG, lbXX:
-			cls = lbAL
-		case lbSA:
-			// Complex context (e.g. Thai); dictionary breaking is out of scope
-			// in layout version 1. Treat combining marks as CM else AL.
+		case lbAI, lbSG, lbXX, lbSA:
 			cls = lbAL
 		case lbCJ:
 			cls = lbNS
@@ -108,9 +124,7 @@ func LineBreaks(s string) []BreakOpportunity {
 			r:      r,
 			raw:    raw,
 			cls:    cls,
-			eaw:    isEAWFWH(r),
-			pi:     isPi(r),
-			pf:     isPf(r),
+			eaw:    isEAWFWH30(r),
 			extPic: isExtPic(r),
 			cn:     isCn(r),
 		})
@@ -118,33 +132,22 @@ func LineBreaks(s string) []BreakOpportunity {
 	}
 
 	n := len(items)
-	// breaks[k] holds whether there is a break before items[k] (for k in 1..n-1).
-	// Also keep effective class after LB9/LB10 and preserve original before LB9.
-	// Using a parallel effective slice plus skip map for LB9 CM/ZWJ sequences.
 	eff := make([]lbClass, n)
 	effEAW := make([]bool, n)
-	effPi := make([]bool, n)
-	effPf := make([]bool, n)
 	effExtPic := make([]bool, n)
 	effCn := make([]bool, n)
-	effRune := make([]rune, n)
-	// For each position, attached[i] is true if items[i] is absorbed by LB9
-	// into the preceding base character.
 	attached := make([]bool, n)
 	for i := range n {
 		c := items[i].cls
 		if i == 0 {
 			if c == lbCM || c == lbZWJ {
-				// LB10: Treat any remaining combining mark or ZWJ as AL.
+				// LB10: Treat remaining combining mark or ZWJ as AL.
 				c = lbAL
 			}
 			eff[i] = c
 			effEAW[i] = items[i].eaw
-			effPi[i] = items[i].pi
-			effPf[i] = items[i].pf
 			effExtPic[i] = items[i].extPic
 			effCn[i] = items[i].cn
-			effRune[i] = items[i].r
 			continue
 		}
 		if (c == lbCM || c == lbZWJ) &&
@@ -152,11 +155,8 @@ func LineBreaks(s string) []BreakOpportunity {
 			attached[i] = true
 			eff[i] = eff[i-1]
 			effEAW[i] = effEAW[i-1]
-			effPi[i] = effPi[i-1]
-			effPf[i] = effPf[i-1]
 			effExtPic[i] = effExtPic[i-1]
 			effCn[i] = effCn[i-1]
-			effRune[i] = effRune[i-1]
 			continue
 		}
 		if c == lbCM || c == lbZWJ {
@@ -165,15 +165,10 @@ func LineBreaks(s string) []BreakOpportunity {
 		}
 		eff[i] = c
 		effEAW[i] = items[i].eaw
-		effPi[i] = items[i].pi
-		effPf[i] = items[i].pf
 		effExtPic[i] = items[i].extPic
 		effCn[i] = items[i].cn
-		effRune[i] = items[i].r
 	}
 
-	// Track RI (regional indicator) runs for LB30a, respecting LB9.
-	// Evaluate break decision between position i-1 and i (for i in 1..n-1).
 	prevNonAttached := func(idx int) int {
 		for idx > 0 && attached[idx] {
 			idx--
@@ -192,14 +187,6 @@ func LineBreaks(s string) []BreakOpportunity {
 		}
 		return idx
 	}
-	nextNonSP := func(idx int) int {
-		for idx < n && (attached[idx] || eff[idx] == lbSP) {
-			idx++
-		}
-		return idx
-	}
-
-	// Count contiguous preceding RI (ignoring attached CM/ZWJ).
 	countPrevRI := func(idx int) int {
 		count := 0
 		for j := idx; j >= 0; j-- {
@@ -215,15 +202,6 @@ func LineBreaks(s string) []BreakOpportunity {
 		return count
 	}
 
-	// Precompute LB28a dotted circle / AK / AS / VI / VF matching helper.
-	isAKOrDCOrAS := func(idx int) bool {
-		if idx < 0 || idx >= n {
-			return false
-		}
-		return eff[idx] == lbAK || eff[idx] == lbAS || effRune[idx] == 0x25CC
-	}
-
-	// Compute break decision before each byte index i (1..n-1).
 	var out []BreakOpportunity
 	for i := 1; i < n; i++ {
 		rawPrev := items[i-1].raw
@@ -264,8 +242,6 @@ func LineBreaks(s string) []BreakOpportunity {
 			continue
 		}
 
-		// From here, i is not attached, so eff[i] is the class of items[i].
-		// p is the last non-attached position before i.
 		p := prevNonAttached(i - 1)
 		cp := eff[p]
 		cc := eff[i]
@@ -282,40 +258,19 @@ func LineBreaks(s string) []BreakOpportunity {
 		if cc == lbGL && cp != lbSP && cp != lbBA && cp != lbHY {
 			continue
 		}
-		// LB13: × CL; × CP; × EX; × SY
-		if cc == lbCL || cc == lbCP || cc == lbEX || cc == lbSY {
+		// LB13: × CL; × CP; × EX; × IS; × SY
+		if cc == lbCL || cc == lbCP || cc == lbEX || cc == lbIS || cc == lbSY {
 			continue
 		}
 		// LB14: OP SP* ×
 		if j := prevNonSP(p); j >= 0 && eff[j] == lbOP {
 			continue
 		}
-		// LB15a: (sot | BK | CR | LF | NL | OP | QU | GL | SP | ZW) [\p{Pi}&QU] SP* ×
-		if j := prevNonSP(p); j >= 0 && effPi[j] && eff[j] == lbQU {
-			k := prevNonAttached(j - 1)
-			if j == 0 || k < 0 || isHardBreak(items[k].raw) || eff[k] == lbOP || eff[k] == lbQU || eff[k] == lbGL || eff[k] == lbSP || eff[k] == lbZW {
+		// LB15: QU SP* × OP
+		if cc == lbOP {
+			if j := prevNonSP(p); j >= 0 && eff[j] == lbQU {
 				continue
 			}
-		}
-		// LB15b: × [\p{Pf}&QU] (SP | GL | WJ | CL | QU | CP | EX | IS | SY | BK | CR | LF | NL | ZW | eot)
-		if effPf[i] && cc == lbQU {
-			k := nextNonAttached(i + 1)
-			if k >= n || eff[k] == lbSP || eff[k] == lbGL || eff[k] == lbWJ || eff[k] == lbCL ||
-				eff[k] == lbQU || eff[k] == lbCP || eff[k] == lbEX || eff[k] == lbIS ||
-				eff[k] == lbSY || isHardBreak(items[k].raw) || eff[k] == lbZW {
-				continue
-			}
-		}
-		// LB15c: SP ÷ IS NU
-		if cp == lbSP && cc == lbIS {
-			if k := nextNonAttached(i + 1); k < n && eff[k] == lbNU {
-				out = append(out, BreakOpportunity{Pos: items[i].pos, Kind: BreakAllowed})
-				continue
-			}
-		}
-		// LB15d: × IS
-		if cc == lbIS {
-			continue
 		}
 		// LB16: (CL | CP) SP* × NS
 		if cc == lbNS {
@@ -334,47 +289,21 @@ func LineBreaks(s string) []BreakOpportunity {
 			out = append(out, BreakOpportunity{Pos: items[i].pos, Kind: BreakAllowed})
 			continue
 		}
-		// LB19: × [\p{QU}-\p{Pi}] ; [\p{QU}-\p{Pf}] ×
-		if (cc == lbQU && !effPi[i]) || (cp == lbQU && !effPf[p]) {
+		// LB19: × QU; QU ×
+		if cc == lbQU || cp == lbQU {
 			continue
-		}
-		// LB19a: [^$EastAsian] × QU; × QU ( [^$EastAsian] | eot ); QU × [^$EastAsian]; ( sot | [^$EastAsian] ) QU ×
-		if cc == lbQU {
-			if !effEAW[p] {
-				continue
-			}
-			k := nextNonAttached(i + 1)
-			if k >= n || !effEAW[k] {
-				continue
-			}
-		}
-		if cp == lbQU {
-			if !effEAW[i] {
-				continue
-			}
-			k := prevNonAttached(p - 1)
-			if p == 0 || k < 0 || !effEAW[k] {
-				continue
-			}
 		}
 		// LB20: ÷ CB; CB ÷
 		if cc == lbCB || cp == lbCB {
 			out = append(out, BreakOpportunity{Pos: items[i].pos, Kind: BreakAllowed})
 			continue
 		}
-		// LB20a: ( sot | BK | CR | LF | NL | SP | ZW | CB | GL ) ( HY | U+2010 ) × AL
-		if (cp == lbHY || effRune[p] == 0x2010) && cc == lbAL {
-			k := prevNonAttached(p - 1)
-			if p == 0 || k < 0 || isHardBreak(items[k].raw) || eff[k] == lbSP || eff[k] == lbZW || eff[k] == lbCB || eff[k] == lbGL {
-				continue
-			}
-		}
 		// LB21: × BA; × HY; × NS; BB ×
 		if cc == lbBA || cc == lbHY || cc == lbNS || cp == lbBB {
 			continue
 		}
-		// LB21a: HL HY × [^HL]
-		if cp == lbHY && cc != lbHL {
+		// LB21a: HL (HY | BA) ×
+		if cp == lbHY || cp == lbBA {
 			if k := prevNonAttached(p - 1); k >= 0 && eff[k] == lbHL {
 				continue
 			}
@@ -401,7 +330,7 @@ func LineBreaks(s string) []BreakOpportunity {
 			((cp == lbAL || cp == lbHL) && (cc == lbPR || cc == lbPO)) {
 			continue
 		}
-		// LB25: Numeric expressions (NU (SY|IS)* (CL|CP)? (PO|PR)?) and (PR|PO)? (OP|HY)? NU ...
+		// LB25: Numeric expressions (Unicode 15.0.0)
 		if matchLB25(p, i, prevNonAttached, nextNonAttached, eff) {
 			continue
 		}
@@ -411,30 +340,13 @@ func LineBreaks(s string) []BreakOpportunity {
 			((cp == lbJT || cp == lbH3) && cc == lbJT) {
 			continue
 		}
-		// LB27: (JL|JV|JT|H2|H3) × PO; PR × (JL|JV|JT|H2|H3)
-		if (isKorean(cp) && cc == lbPO) || (cp == lbPR && isKorean(cc)) {
+		// LB27: (JL|JV|JT|H2|H3) × (IN | PO); PR × (JL|JV|JT|H2|H3)
+		if (isKorean(cp) && (cc == lbIN || cc == lbPO)) || (cp == lbPR && isKorean(cc)) {
 			continue
 		}
 		// LB28: (AL | HL) × (AL | HL)
 		if (cp == lbAL || cp == lbHL) && (cc == lbAL || cc == lbHL) {
 			continue
-		}
-		// LB28a: Brahmic orthographic syllables
-		if isAP := (cp == lbAP); isAP && isAKOrDCOrAS(i) {
-			continue
-		}
-		if isAKOrDCOrAS(p) && (cc == lbVF || cc == lbVI) {
-			continue
-		}
-		if cp == lbVI && isAKOrDCOrAS(i) {
-			if k := prevNonAttached(p - 1); k >= 0 && isAKOrDCOrAS(k) {
-				continue
-			}
-		}
-		if isAKOrDCOrAS(p) && isAKOrDCOrAS(i) {
-			if k := nextNonAttached(i + 1); k < n && eff[k] == lbVF {
-				continue
-			}
 		}
 		// LB29: IS × (AL | HL)
 		if cp == lbIS && (cc == lbAL || cc == lbHL) {
@@ -454,7 +366,6 @@ func LineBreaks(s string) []BreakOpportunity {
 			continue
 		}
 		// LB31: ALL ÷ ALL
-		_ = nextNonSP
 		out = append(out, BreakOpportunity{Pos: items[i].pos, Kind: BreakAllowed})
 	}
 
@@ -467,50 +378,21 @@ func isKorean(c lbClass) bool {
 	return c == lbJL || c == lbJV || c == lbJT || c == lbH2 || c == lbH3
 }
 
-// matchLB25 checks the Unicode 16.0.0 UAX #14 LB25 tailored regex rule:
-//   NU (SY | IS)* CL × PO
-//   NU (SY | IS)* CP × PO
-//   NU (SY | IS)* CL × PR
-//   NU (SY | IS)* CP × PR
-//   NU (SY | IS)* × PO
-//   NU (SY | IS)* × PR
-//   PO × OP NU
-//   PO × OP IS NU
-//   PO × NU
-//   PR × OP NU
-//   PR × OP IS NU
-//   PR × NU
-//   HY × NU
-//   IS × NU
+// matchLB25 checks Unicode 15.0.0 UAX #14 LB25 tailored regex rule:
+//   NU (SY | IS)* (CL | CP)? × (PO | PR)
+//   (PR | PO) × (OP | HY)? NU
+//   (OP | HY) × NU
 //   NU (SY | IS)* × NU
-//   (PR | PO) × (OP | HY) NU  (Wait: Unicode 16.0.0 LB25 includes OP/HY/IS)
 func matchLB25(p, i int, prevNon, nextNon func(int) int, eff []lbClass) bool {
 	cp := eff[p]
 	cc := eff[i]
 
-	// (PR | PO) × (OP | HY)? NU, plus PO/PR × OP IS NU.
-	if cp == lbPR || cp == lbPO {
-		if cc == lbNU {
-			return true
-		}
-		if cc == lbOP || cc == lbHY {
-			k := nextNon(i + 1)
-			if k < len(eff) && eff[k] == lbNU {
-				return true
-			}
-			if cc == lbOP && k < len(eff) && eff[k] == lbIS {
-				if k2 := nextNon(k + 1); k2 < len(eff) && eff[k2] == lbNU {
-					return true
-				}
-			}
-		}
-	}
-	// (OP | HY | IS) × NU
-	if (cp == lbOP || cp == lbHY || cp == lbIS) && cc == lbNU {
+	if (cp == lbPR || cp == lbPO) && (cc == lbNU || ((cc == lbOP || cc == lbHY) && nextNon(i+1) < len(eff) && eff[nextNon(i+1)] == lbNU)) {
 		return true
 	}
-	// NU (SY | IS)* (CL | CP)? × (PO | PR)
-	// NU (SY | IS)* × NU
+	if (cp == lbOP || cp == lbHY) && cc == lbNU {
+		return true
+	}
 	if cc == lbPO || cc == lbPR || cc == lbNU {
 		j := p
 		if (cc == lbPO || cc == lbPR) && (eff[j] == lbCL || eff[j] == lbCP) {
