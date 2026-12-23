@@ -46,25 +46,51 @@ type (
 	Style      = style.Style
 	Stylesheet = style.Stylesheet
 	Page       = style.Page
+	Units      = style.Units
 )
 
-// Layout is a document laid out into pages.
-type Layout = layout.Result
+// Types re-exported from layout.
+type (
+	Layout   = layout.Result
+	Item     = layout.Item
+	ItemKind = layout.ItemKind
+	Part     = layout.Part
+	PartKind = layout.PartKind
+	TextRun  = layout.TextRun
+	Glyph    = layout.Glyph
+	Image    = layout.Image
+)
 
 // Types re-exported from compile.
 type (
 	Compiled       = compile.Compiled
 	CompileSources = compile.Sources
+	CompileLoad    = compile.Load
 	CompileOrigin  = compile.Origin
 	CompileNote    = compile.Note
 	CompileError   = compile.Error
+	Unwritable     = compile.Unwritable
 )
 
-// Constants re-exported from parser and compile.
+// Constants re-exported from parser, layout, and compile.
 const (
 	LayoutVersion  = parser.LayoutVersion
 	EncodingUTF8   = parser.EncodingUTF8
 	EncodingBase64 = parser.EncodingBase64
+	ItemRect       = layout.ItemRect
+	ItemText       = layout.ItemText
+	ItemImage      = layout.ItemImage
+	ItemAnchor     = layout.ItemAnchor
+	ItemComment    = layout.ItemComment
+	ItemField      = layout.ItemField
+	ItemHeading    = layout.ItemHeading
+	ItemLink       = layout.ItemLink
+	ItemPart       = layout.ItemPart
+	ItemLang       = layout.ItemLang
+	PartNone       = layout.PartNone
+	PartText       = layout.PartText
+	PartCell       = layout.PartCell
+	PartMarker     = layout.PartMarker
 	OriginMarkdown = compile.OriginMarkdown
 	OriginStyle    = compile.OriginStyle
 )
@@ -122,7 +148,8 @@ func ComputeLayout(doc *Document) (*Layout, error) {
 	return layout.Compute(doc)
 }
 
-// Paint paginates doc and renders each page into positioned paint items.
+// Paint reconstructs a Layout directly from doc's recorded %PMD:layout section
+// without running pagination or CSS style resolution.
 func Paint(doc *Document) (*Layout, error) {
 	return layout.Paint(doc)
 }
@@ -130,4 +157,16 @@ func Paint(doc *Document) (*Layout, error) {
 // Compile compiles CommonMark and GFM Markdown into a canonical PMD document.
 func Compile(source string, sources CompileSources) (*Compiled, error) {
 	return compile.Compile(source, sources)
+}
+
+// WriteBody serializes blocks into canonical PMD body text (with no trailing
+// newline). It returns an *Unwritable error unless the serialized text parses
+// back to an equivalent block tree.
+func WriteBody(blocks []Block) (string, error) {
+	return compile.WriteBody(blocks)
+}
+
+// Tidy returns the nearest block tree that canonical PMD body text can express.
+func Tidy(blocks []Block) []Block {
+	return compile.Tidy(blocks)
 }

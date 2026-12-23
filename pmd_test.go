@@ -13,6 +13,8 @@ import (
 
 const samplesDir = "testdata/spec/samples"
 
+func assertType[T any](T) {}
+
 func readSample(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(samplesDir, name))
@@ -38,6 +40,32 @@ func TestFacadeConstantsAndTypes(t *testing.T) {
 	if _, err := pmd.ParseStylesheet(nil); err != nil {
 		t.Fatalf("ParseStylesheet(nil): %v", err)
 	}
+	// Compile-time checks for re-exported layout and compile facade symbols.
+	assertType[pmd.ItemKind](pmd.ItemRect)
+	assertType[pmd.ItemKind](pmd.ItemText)
+	assertType[pmd.ItemKind](pmd.ItemImage)
+	assertType[pmd.ItemKind](pmd.ItemAnchor)
+	assertType[pmd.ItemKind](pmd.ItemComment)
+	assertType[pmd.ItemKind](pmd.ItemField)
+	assertType[pmd.ItemKind](pmd.ItemHeading)
+	assertType[pmd.ItemKind](pmd.ItemLink)
+	assertType[pmd.ItemKind](pmd.ItemPart)
+	assertType[pmd.ItemKind](pmd.ItemLang)
+	assertType[pmd.PartKind](pmd.PartNone)
+	assertType[pmd.PartKind](pmd.PartText)
+	assertType[pmd.PartKind](pmd.PartCell)
+	assertType[pmd.PartKind](pmd.PartMarker)
+	assertType[func([]pmd.Block) (string, error)](pmd.WriteBody)
+	assertType[func([]pmd.Block) []pmd.Block](pmd.Tidy)
+	var (
+		_ pmd.Item
+		_ pmd.Part
+		_ pmd.TextRun
+		_ pmd.Glyph
+		_ pmd.Image
+		_ pmd.CompileLoad
+		_ pmd.Unwritable
+	)
 }
 
 func TestSamplesParseCheckJSON(t *testing.T) {
@@ -96,6 +124,8 @@ func TestSamplesLayoutRecordConfirmPaintExport(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ComputeLayout: %v", err)
 			}
+			assertType[pmd.Page](lay.Page)
+			assertType[pmd.Units](lay.Page.Width)
 			if len(lay.Pages) == 0 {
 				t.Fatal("ComputeLayout produced zero pages")
 			}

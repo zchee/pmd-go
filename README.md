@@ -6,7 +6,7 @@ A Go 1.27 reference-compatible implementation of [Portable Markdown](https://git
 
 | Package | Description |
 |:--|:--|
-| `github.com/zchee/pmd-go` | Top-level facade package (`doc.go`). |
+| `github.com/zchee/pmd-go` | Top-level facade package (`doc.go`, `pmd.go`). |
 | `github.com/zchee/pmd-go/parser` | Parses and validates PMD files, evaluates table formulas, edits form fields, reads and writes layout sections, and emits JSON. Zero third-party dependencies. |
 | `github.com/zchee/pmd-go/style` | Parses the closed CSS subset in PMD style sections and resolves element styles via the cascade. Zero third-party dependencies. |
 | `github.com/zchee/pmd-go/layout` | Lays documents out on pages, records and confirms layout sections, and exports PDF and SVG. Uses [`github.com/go-text/typesetting`](https://github.com/go-text/typesetting) (pure Go, CGo-free). |
@@ -53,8 +53,8 @@ All specification samples, recorded reference layouts, PNG fixtures, and CommonM
 
 ```sh
 go test -race ./...
-go vet .
-go build .
+go vet ./...
+go build ./...
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...
 ```
 
