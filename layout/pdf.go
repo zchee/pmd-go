@@ -1821,6 +1821,10 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 				tagger.hasLang = it.HasLang
 				tagger.lang = it.Lang
 			case ItemField:
+				fi := it.Field
+				if fi == nil {
+					continue
+				}
 				x, y, w, h := it.X, it.Y, it.Width, it.Height
 				top := r.Page.Height - y
 				bottom := r.Page.Height - y - h
@@ -1835,17 +1839,17 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 					entries += fmt.Sprintf(" /StructParent %d", key)
 				}
 				kind := "field"
-				if it.HasValue {
+				if fi.HasValue {
 					kind = "choice"
 				}
-				if known, ok := kinds[it.Name]; ok {
+				if known, ok := kinds[fi.Name]; ok {
 					kind = known
 				}
 				after := items[idx+1:]
 				var states *markPair
 				if kind == "field" {
 					shown := newPDFContent(r.Page.Height)
-					filled, _ := doc.FormValue(it.Name)
+					filled, _ := doc.FormValue(fi.Name)
 					for _, at := range valueWords(after, filled) {
 						run := &after[at].Run
 						fu := fonts[run.Face]
@@ -1897,17 +1901,17 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 						empty:  getMark(false, parser.RGB{}),
 					}
 				}
-				fieldIdx, exists := named[it.Name]
+				fieldIdx, exists := named[fi.Name]
 				if !exists {
 					typed := fmt.Sprintf("/ZaDb 0 Tf %s rg", pdfRGB(it.Color))
 					if kind == "field" {
-						typed = fmt.Sprintf("/Helv %s Tf %s rg", pdfPt(it.Size), pdfRGB(it.Color))
+						typed = fmt.Sprintf("/Helv %s Tf %s rg", pdfPt(fi.Size), pdfRGB(it.Color))
 					}
 					fieldIdx = len(form)
-					named[it.Name] = fieldIdx
+					named[fi.Name] = fieldIdx
 					form = append(form, formField{
 						kind:  kind,
-						name:  it.Name,
+						name:  fi.Name,
 						typed: typed,
 					})
 				}
@@ -1915,8 +1919,8 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 					object:    widgetObj,
 					entries:   entries,
 					states:    states,
-					hasOption: it.HasValue,
-					option:    it.Value,
+					hasOption: fi.HasValue,
+					option:    fi.Value,
 				})
 			}
 		}

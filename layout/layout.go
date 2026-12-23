@@ -452,20 +452,24 @@ func (r *Result) recorded() *parser.Recorded {
 					Index:  it.Comment,
 				})
 			case ItemField:
-				if !hasFont || !curFont.equals(it.Face, it.Size, it.Color, it.Features) {
+				fi := it.Field
+				if fi == nil {
+					continue
+				}
+				if !hasFont || !curFont.equals(fi.Face, fi.Size, it.Color, fi.Features) {
 					hasFont = true
 					curFont = fontState{
-						face:     it.Face,
-						size:     it.Size,
+						face:     fi.Face,
+						size:     fi.Size,
 						color:    it.Color,
-						features: it.Features,
+						features: fi.Features,
 					}
 					recs = append(recs, parser.Record{
 						Kind:     parser.RecordFont,
-						Face:     it.Face,
-						Size:     it.Size,
+						Face:     fi.Face,
+						Size:     fi.Size,
 						Color:    it.Color,
-						Features: slices.Clone(it.Features),
+						Features: slices.Clone(fi.Features),
 					})
 				}
 				recs = append(recs, parser.Record{
@@ -474,9 +478,9 @@ func (r *Result) recorded() *parser.Recorded {
 					Y:        it.Y,
 					Width:    it.Width,
 					Height:   it.Height,
-					Name:     it.Name,
-					HasValue: it.HasValue,
-					Value:    it.Value,
+					Name:     fi.Name,
+					HasValue: fi.HasValue,
+					Value:    fi.Value,
 				})
 			case ItemHeading:
 				recs = append(recs, parser.Record{
@@ -679,18 +683,20 @@ func Paint(doc *parser.Document) (*Result, error) {
 					continue
 				}
 				items = append(items, Item{
-					Kind:     ItemField,
-					X:        rec.X,
-					Y:        rec.Y,
-					Width:    rec.Width,
-					Height:   rec.Height,
-					Name:     rec.Name,
-					HasValue: rec.HasValue,
-					Value:    rec.Value,
-					Face:     curFont.face,
-					Size:     curFont.size,
-					Color:    curFont.color,
-					Features: slices.Clone(curFont.features),
+					Kind:   ItemField,
+					X:      rec.X,
+					Y:      rec.Y,
+					Width:  rec.Width,
+					Height: rec.Height,
+					Color:  curFont.color,
+					Field: &FieldItem{
+						Name:     rec.Name,
+						HasValue: rec.HasValue,
+						Value:    rec.Value,
+						Face:     curFont.face,
+						Size:     curFont.size,
+						Features: slices.Clone(curFont.features),
+					},
 				})
 			case parser.RecordHeading:
 				items = append(items, Item{

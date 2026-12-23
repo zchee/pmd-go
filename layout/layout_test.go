@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/zchee/pmd-go/parser"
 	"github.com/zchee/pmd-go/style"
@@ -1125,5 +1126,11 @@ func BenchmarkComputeInvoice(b *testing.B) {
 		if _, err := Compute(doc); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestItemSize(t *testing.T) {
+	if got := unsafe.Sizeof(Item{}); got > 248 {
+		t.Fatalf("unsafe.Sizeof(Item{}) = %d, want <= 248", got)
 	}
 }

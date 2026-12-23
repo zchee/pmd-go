@@ -983,13 +983,13 @@ func TestEndToEndSyntheticPDF(t *testing.T) {
 		{Kind: ItemPart, Part: Part{Kind: PartText, Line: 10}},
 		{Kind: ItemLink, X: 70_000, Y: 150_000, Width: 30_000, Height: 12_000, Target: "#top"},
 		{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 70_000, 160_000, 10_000, accent, "Top")},
-		{Kind: ItemField, X: 70_000, Y: 180_000, Width: 180_000, Height: 16_000, Name: "full-name", Size: 10_500, Color: accent},
+		{Kind: ItemField, X: 70_000, Y: 180_000, Width: 180_000, Height: 16_000, Color: accent, Field: &FieldItem{Name: "full-name", Size: 10_500}},
 		{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 74_000, 192_000, 10_500, accent, "Ada")},
 		{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 98_000, 192_000, 10_500, accent, "Lovelace")},
-		{Kind: ItemField, X: 70_000, Y: 210_000, Width: 9_000, Height: 9_000, Name: "agree", Size: 10_500, Color: accent},
+		{Kind: ItemField, X: 70_000, Y: 210_000, Width: 9_000, Height: 9_000, Color: accent, Field: &FieldItem{Name: "agree", Size: 10_500}},
 		{Kind: ItemRect, X: 72_250, Y: 212_250, Width: 4_500, Height: 4_500, Color: accent},
-		{Kind: ItemField, X: 90_000, Y: 210_000, Width: 9_000, Height: 9_000, Name: "size", HasValue: true, Value: "s", Size: 10_500, Color: accent},
-		{Kind: ItemField, X: 110_000, Y: 210_000, Width: 9_000, Height: 9_000, Name: "size", HasValue: true, Value: "extra large", Size: 10_500, Color: accent},
+		{Kind: ItemField, X: 90_000, Y: 210_000, Width: 9_000, Height: 9_000, Color: accent, Field: &FieldItem{Name: "size", HasValue: true, Value: "s", Size: 10_500}},
+		{Kind: ItemField, X: 110_000, Y: 210_000, Width: 9_000, Height: 9_000, Color: accent, Field: &FieldItem{Name: "size", HasValue: true, Value: "extra large", Size: 10_500}},
 		{Kind: ItemRect, X: 112_250, Y: 212_250, Width: 4_500, Height: 4_500, Color: accent},
 		// Unused monospace face should be omitted from PDF font table.
 	}
@@ -1192,7 +1192,7 @@ func TestValueWordsStopsOnMismatch(t *testing.T) {
 		Page:  Page{Width: 595_276, Height: 841_890},
 		fonts: &fonts{Faces: []face{regFace}},
 		Pages: [][]Item{{
-			{Kind: ItemField, X: 70_000, Y: 100_000, Width: 100_000, Height: 16_000, Name: "x", Size: 10_000},
+			{Kind: ItemField, X: 70_000, Y: 100_000, Width: 100_000, Height: 16_000, Field: &FieldItem{Name: "x", Size: 10_000}},
 			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 180_000, 112_000, 10_000, parser.RGB{0, 0, 0}, "other")},
 			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 220_000, 112_000, 10_000, parser.RGB{0, 0, 0}, "secret")},
 		}},

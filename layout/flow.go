@@ -985,18 +985,20 @@ func (f *flow) field(kind string, attrs parser.Attrs, content []parser.Inline, s
 		return placed{}, err
 	}
 	items := []Item{{
-		Kind:     ItemField,
-		X:        0,
-		Y:        -above,
-		Width:    width,
-		Height:   above + below,
-		Name:     name,
-		HasValue: hasOption,
-		Value:    option,
-		Face:     faceIdx,
-		Size:     st.FontSize,
-		Color:    st.Color,
-		Features: slices.Clone(st.Features),
+		Kind:   ItemField,
+		X:      0,
+		Y:      -above,
+		Width:  width,
+		Height: above + below,
+		Color:  st.Color,
+		Field: &FieldItem{
+			Name:     name,
+			HasValue: hasOption,
+			Value:    option,
+			Face:     faceIdx,
+			Size:     st.FontSize,
+			Features: slices.Clone(st.Features),
+		},
 	}}
 	paintBox(&items, 0, width, -above, below, st.Background, bordersOf(st))
 

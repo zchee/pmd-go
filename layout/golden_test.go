@@ -100,18 +100,23 @@ func equalItem(a, b Item) bool {
 	if a.Kind != b.Kind ||
 		a.X != b.X || a.Y != b.Y || a.Width != b.Width || a.Height != b.Height || a.Color != b.Color ||
 		a.Image != b.Image || a.ID != b.ID || a.Comment != b.Comment ||
-		a.Name != b.Name || a.HasValue != b.HasValue || a.Value != b.Value ||
-		a.Face != b.Face || a.Size != b.Size ||
 		a.Heading != b.Heading || a.Target != b.Target || a.Part != b.Part ||
 		a.HasLang != b.HasLang || a.Lang != b.Lang {
 		return false
 	}
-	if len(a.Features) != len(b.Features) {
+	if (a.Field == nil) != (b.Field == nil) {
 		return false
 	}
-	for i := range a.Features {
-		if a.Features[i] != b.Features[i] {
+	if a.Field != nil {
+		fa, fb := a.Field, b.Field
+		if fa.Name != fb.Name || fa.HasValue != fb.HasValue || fa.Value != fb.Value ||
+			fa.Face != fb.Face || fa.Size != fb.Size || len(fa.Features) != len(fb.Features) {
 			return false
+		}
+		for i := range fa.Features {
+			if fa.Features[i] != fb.Features[i] {
+				return false
+			}
 		}
 	}
 	ra, rb := a.Run, b.Run

@@ -72,38 +72,43 @@ const (
 	ItemLang
 )
 
-// Item is something painted on or recorded for a page. Positions are measured
-// from the page's top-left corner.
-type Item struct {
-	Kind   ItemKind
-	X      Units
-	Y      Units
-	Width  Units
-	Height Units
-	Color  parser.RGB
-
-	Run TextRun
-
-	// Image is an index into Result.Images.
-	Image int
-
-	ID      string
-	Comment int
-
+// FieldItem holds form-field metadata for an Item with Kind == ItemField.
+type FieldItem struct {
 	Name     string
 	HasValue bool
 	Value    string
 	Face     int
 	Size     Units
 	Features []parser.Feature
+}
 
+// Item is something painted on or recorded for a page. Positions are measured
+// from the page's top-left corner.
+type Item struct {
+	Kind    ItemKind
+	HasLang bool
+	Color   parser.RGB
+
+	X      Units
+	Y      Units
+	Width  Units
+	Height Units
+
+	Run TextRun
+
+	// Image is an index into Result.Images.
+	Image   int
+	Comment int
 	Heading int
-	Target  string
+
+	// Field holds form-field metadata when Kind == ItemField.
+	Field *FieldItem
+
+	ID     string
+	Target string
+	Lang   string
 
 	Part Part
-
-	HasLang bool
-	Lang    string
 }
 
 // Offset shifts the item right and down.
