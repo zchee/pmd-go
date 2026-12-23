@@ -2,7 +2,9 @@ package ucd16
 
 import (
 	"bufio"
+	"compress/gzip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -169,14 +171,27 @@ func TestLineBreaksBasic(t *testing.T) {
 }
 
 func TestLineBreaksUnicode15(t *testing.T) {
-	const path = "/Users/zchee/.gemini/antigravity-cli/brain/9c1e8735-cc8a-4db6-a03d-5ee68784312a/scratch/ucd15/LineBreakTest.txt"
+	path := filepath.Join("..", "..", "testdata", "ucd15", "LineBreakTest.txt.gz")
 	f, err := os.Open(path)
 	if err != nil {
-		t.Skipf("LineBreakTest.txt not present: %v", err)
+		t.Fatalf("open %s: %v", path, err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close %s: %v", path, err)
+		}
+	}()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatalf("gzip %s: %v", path, err)
+	}
+	defer func() {
+		if err := gz.Close(); err != nil {
+			t.Errorf("close gzip %s: %v", path, err)
+		}
+	}()
 
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(gz)
 	total, failed := 0, 0
 	for sc.Scan() {
 		line := strings.TrimSpace(strings.SplitN(sc.Text(), "#", 2)[0])
@@ -187,15 +202,15 @@ func TestLineBreaksUnicode15(t *testing.T) {
 		var buf strings.Builder
 		var wantPos []int
 		hasSurrogate := false
-		for i := 0; i < len(toks); i++ {
-			tok := toks[i]
-			if tok == "÷" {
+		for _, tok := range toks {
+			switch tok {
+			case "÷":
 				if buf.Len() > 0 {
 					wantPos = append(wantPos, buf.Len())
 				}
-			} else if tok == "×" {
+			case "×":
 				// no break
-			} else {
+			default:
 				cp, err := strconv.ParseUint(tok, 16, 32)
 				if err != nil {
 					t.Fatalf("bad token %q in %q", tok, line)
@@ -233,7 +248,47 @@ func TestLineBreaksUnicode15(t *testing.T) {
 			}
 		}
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("scan %s: %v", path, err)
+	}
 	if failed > 0 {
 		t.Fatalf("%d / %d Unicode 15.0.0 LineBreakTest cases failed", failed, total)
+	}
+}
+
+func TestCaseFoldAndAlphanumeric(t *testing.T) {
+	foldCases := []struct {
+		r    rune
+		want string
+	}{
+		{'a', "A"},
+		{'Z', "Z"},
+		{'ı', "ı"},
+		{'İ', "I\u0307"},
+		{'ß', "SS"},
+		{'ẞ', "SS"},
+		{'ﬀ', "FF"},
+		{'ᾳ', "ΑΙ"},
+		{'ΐ', "Ι\u0308\u0301"},
+		{'և', "ԵՒ"},
+		{'ﬓ', "ՄՆ"},
+	}
+	for _, tc := range foldCases {
+		var b strings.Builder
+		AppendCaseFold(&b, tc.r)
+		if got := b.String(); got != tc.want {
+			t.Errorf("AppendCaseFold(U+%04X %q) = %q, want %q", tc.r, tc.r, got, tc.want)
+		}
+	}
+
+	for _, r := range []rune{'a', 'Z', '0', '9', 'é', '中', 'ा', 'Ⓐ', '²', '٣'} {
+		if !IsAlphanumeric(r) {
+			t.Errorf("IsAlphanumeric(U+%04X %q) = false, want true", r, r)
+		}
+	}
+	for _, r := range []rune{-1, 0, ' ', ':', '-', '!', '。', '😀'} {
+		if IsAlphanumeric(r) {
+			t.Errorf("IsAlphanumeric(U+%04X %q) = true, want false", r, r)
+		}
 	}
 }
