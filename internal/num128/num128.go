@@ -4,6 +4,7 @@ package num128
 
 import (
 	"errors"
+	"math"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -137,15 +138,30 @@ func gcd128(a, b uint128) uint128 {
 	return a
 }
 
-func tenTo64(exp uint32) uint64 {
-	p := uint64(1)
-	for range exp {
-		p *= 10
-	}
-	return p
+var pow10 = [20]uint64{
+	1,
+	10,
+	100,
+	1_000,
+	10_000,
+	100_000,
+	1_000_000,
+	10_000_000,
+	100_000_000,
+	1_000_000_000,
+	10_000_000_000,
+	100_000_000_000,
+	1_000_000_000_000,
+	10_000_000_000_000,
+	100_000_000_000_000,
+	1_000_000_000_000_000,
+	10_000_000_000_000_000,
+	100_000_000_000_000_000,
+	1_000_000_000_000_000_000,
+	10_000_000_000_000_000_000,
 }
 
-// DivRound computes Euclidean half-up division floor((2*num + den) / (2*den))
+// MulDivRound computes Euclidean half-up division floor((2*num + den) / (2*den))
 // for a*b / den without overflow or floating point. den must be strictly positive.
 func MulDivRound(a, b, den int64) int64 {
 	if den <= 0 {
@@ -164,6 +180,9 @@ func MulDivRound(a, b, den int64) int64 {
 
 	if !neg {
 		q, _ := mag2.add(denU).divMod(den2)
+		if q.hi != 0 || q.lo > math.MaxInt64 {
+			panic("num128: MulDivRound overflow")
+		}
 		return int64(q.lo)
 	}
 	// For num <= 0:
@@ -178,7 +197,34 @@ func MulDivRound(a, b, den int64) int64 {
 	if !r.isZero() {
 		q = q.add(u128From64(1))
 	}
+	if q.hi != 0 || q.lo > 1<<63 {
+		panic("num128: MulDivRound overflow")
+	}
+	if q.lo == 1<<63 {
+		return math.MinInt64
+	}
 	return -int64(q.lo)
+}
+
+// MulDivTrunc computes a*b / den using 128-bit intermediate precision,
+// truncating toward zero. It panics if den is zero or the quotient overflows int64.
+func MulDivTrunc(a, b, den int64) int64 {
+	if den == 0 {
+		panic("num128: division by zero")
+	}
+	neg := ((a < 0) != (b < 0)) != (den < 0)
+	mag := mul64(absUint64(a), absUint64(b))
+	q, _ := mag.divMod(u128From64(absUint64(den)))
+	if q.hi != 0 || (!neg && q.lo > math.MaxInt64) || (neg && q.lo > 1<<63) {
+		panic("num128: MulDivTrunc overflow")
+	}
+	if neg {
+		if q.lo == 1<<63 {
+			return math.MinInt64
+		}
+		return -int64(q.lo)
+	}
+	return int64(q.lo)
 }
 
 func absUint64(v int64) uint64 {
@@ -215,12 +261,24 @@ func newRat(neg bool, num, den uint128) (Rat128, error) {
 	return Rat128{neg: neg, num: nq.lo, den: dq.lo}, nil
 }
 
-// Whole returns the rational representation of an integer.
+func (r Rat128) norm() Rat128 {
+	if r.den == 0 {
+		return Rat128{num: 0, den: 1}
+	}
+	return r
+}
+
+// Whole returns the rational representation of an integer whose magnitude is
+// strictly below 10^18.
 func Whole(v int64) Rat128 {
 	if v == 0 {
 		return Zero
 	}
-	return Rat128{neg: v < 0, num: absUint64(v), den: 1}
+	mag := absUint64(v)
+	if mag >= limit {
+		panic("num128.Whole: value out of range")
+	}
+	return Rat128{neg: v < 0, num: mag, den: 1}
 }
 
 // ParseLiteral parses an unsigned formula number literal (digits optionally
@@ -243,7 +301,7 @@ func ParseLiteral(text string) (Rat128, bool) {
 	if err != nil {
 		return Rat128{}, false
 	}
-	r, err := newRat(false, u128From64(coeff), u128From64(tenTo64(uint32(len(frac)))))
+	r, err := newRat(false, u128From64(coeff), u128From64(pow10[len(frac)]))
 	if err != nil {
 		return Rat128{}, false
 	}
@@ -299,10 +357,11 @@ func isAllDigits(s string) bool {
 }
 
 // IsZero reports whether r equals 0.
-func (r Rat128) IsZero() bool { return r.num == 0 }
+func (r Rat128) IsZero() bool { return r.norm().num == 0 }
 
 // Neg returns -r.
 func (r Rat128) Neg() Rat128 {
+	r = r.norm()
 	if r.num == 0 {
 		return Zero
 	}
@@ -311,11 +370,14 @@ func (r Rat128) Neg() Rat128 {
 
 // Abs returns |r|.
 func (r Rat128) Abs() Rat128 {
+	r = r.norm()
 	return Rat128{num: r.num, den: r.den}
 }
 
 // Add returns r + other.
 func (r Rat128) Add(other Rat128) (Rat128, error) {
+	r = r.norm()
+	other = other.norm()
 	a := mul64(r.num, other.den)
 	b := mul64(other.num, r.den)
 	den := mul64(r.den, other.den)
@@ -334,21 +396,30 @@ func (r Rat128) Add(other Rat128) (Rat128, error) {
 
 // Sub returns r - other.
 func (r Rat128) Sub(other Rat128) (Rat128, error) {
-	return r.Add(other.Neg())
+	return r.norm().Add(other.norm().Neg())
 }
 
 // Mul returns r * other.
 func (r Rat128) Mul(other Rat128) (Rat128, error) {
+	r = r.norm()
+	other = other.norm()
 	return newRat(r.neg != other.neg, mul64(r.num, other.num), mul64(r.den, other.den))
 }
 
-// Div returns r / other. Caller must ensure other is non-zero.
+// Div returns r / other. It panics if other is zero.
 func (r Rat128) Div(other Rat128) (Rat128, error) {
+	r = r.norm()
+	other = other.norm()
+	if other.num == 0 {
+		panic("num128: division by zero")
+	}
 	return newRat(r.neg != other.neg, mul64(r.num, other.den), mul64(r.den, other.num))
 }
 
 // LessThan reports whether r < other.
 func (r Rat128) LessThan(other Rat128) bool {
+	r = r.norm()
+	other = other.norm()
 	if r.neg != other.neg {
 		return r.neg
 	}
@@ -363,7 +434,8 @@ func (r Rat128) LessThan(other Rat128) bool {
 // coeff returns the magnitude of r rounded half-away-from-zero to decimals
 // places multiplied by 10^decimals, and whether the rounded value is negative.
 func (r Rat128) coeff(decimals uint32) (bool, uint128) {
-	scale := u128From64(tenTo64(decimals))
+	r = r.norm()
+	scale := u128From64(pow10[decimals])
 	scaled := mul64(r.num, scale.lo)
 	den := u128From64(r.den)
 	q, rem := scaled.divMod(den)
@@ -378,13 +450,21 @@ func (r Rat128) coeff(decimals uint32) (bool, uint128) {
 
 // Round returns r rounded half-away-from-zero to decimals places.
 func (r Rat128) Round(decimals uint32) (Rat128, error) {
+	if decimals > MaxDigits {
+		return Rat128{}, ErrTooLarge
+	}
+	r = r.norm()
 	neg, c := r.coeff(decimals)
-	return newRat(neg, c, u128From64(tenTo64(decimals)))
+	return newRat(neg, c, u128From64(pow10[decimals]))
 }
 
 // Format formats r rounded half-away-from-zero to decimals places in canonical
 // PMD cell syntax, returning ErrTooLarge if it exceeds 18 total digits.
 func (r Rat128) Format(decimals uint32) (string, error) {
+	if decimals >= MaxDigits {
+		return "", ErrTooLarge
+	}
+	r = r.norm()
 	neg, c := r.coeff(decimals)
 	if !c.fits64() || c.lo >= limit {
 		return "", ErrTooLarge
