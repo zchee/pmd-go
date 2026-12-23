@@ -145,10 +145,10 @@ func SVGSize(src string) (width, height int64, ok bool) {
 	}
 
 	var (
-		w, h                 int64
-		hasW, hasH           bool
-		viewW, viewH         int64
-		hasViewBox           bool
+		w, h         int64
+		hasW, hasH   bool
+		viewW, viewH int64
+		hasViewBox   bool
 	)
 	for {
 		rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
@@ -174,6 +174,7 @@ func SVGSize(src string) (width, height int64, ok bool) {
 		case "height":
 			h, hasH = svgLength(value)
 		case "viewBox":
+			hasViewBox = false
 			parts := strings.FieldsFunc(value, func(r rune) bool {
 				return r == ',' || (r < utf8.RuneSelf && isASCIIWhitespace(byte(r)))
 			})
@@ -183,8 +184,6 @@ func SVGSize(src string) (width, height int64, ok bool) {
 				if vokW && vokH {
 					viewW, viewH, hasViewBox = vw, vh, true
 				}
-			} else {
-				hasViewBox = false
 			}
 		}
 		rest = tail

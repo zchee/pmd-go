@@ -20,7 +20,10 @@ func TestFormatNumber(t *testing.T) {
 		{-12.34567, 4, "-12.3457"},
 		{1.0 / 3.0, 6, "0.333333"},
 		{0.0, 4, "0"},
-		{-0.0, 4, "0"},
+		{math.Copysign(0, -1), 4, "0"},
+		{math.NaN(), 4, "0"},
+		{math.Inf(1), 4, "0"},
+		{math.Inf(-1), 4, "0"},
 	}
 	for _, tc := range tests {
 		if got := FormatNumber(tc.value, tc.places); got != tc.want {
@@ -128,7 +131,9 @@ func TestParseTransforms(t *testing.T) {
 	if math.Abs(ms[2][1]-1.0) > 1e-9 {
 		t.Errorf("skewY(45) = %v", ms[2])
 	}
-	if _, err := parseTransforms("spin(1)"); err == nil {
-		t.Error("parseTransforms(spin(1)) succeeded, want error")
+	for _, bad := range []string{"spin(1)", "skewX(90)", "skewY(90)", "skewX(-90)", "skewX(270)"} {
+		if _, err := parseTransforms(bad); err == nil {
+			t.Errorf("parseTransforms(%q) succeeded, want error", bad)
+		}
 	}
 }

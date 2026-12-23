@@ -75,6 +75,11 @@ func (o *outline) close() {
 	o.open = false
 }
 
+func isFinitePoint(p [2]float64) bool {
+	return !math.IsNaN(p[0]) && !math.IsInf(p[0], 0) &&
+		!math.IsNaN(p[1]) && !math.IsInf(p[1], 0)
+}
+
 // arcTo converts an SVG elliptical arc command into cubic Bézier curves,
 // each spanning at most a quarter turn.
 func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2]float64) {
@@ -83,7 +88,7 @@ func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2
 	if from == to {
 		return
 	}
-	if rx == 0.0 || ry == 0.0 {
+	if math.IsNaN(rx) || math.IsNaN(ry) || math.IsInf(rx, 0) || math.IsInf(ry, 0) || rx < 1e-9 || ry < 1e-9 {
 		o.lineTo(to[0], to[1])
 		return
 	}
@@ -98,7 +103,15 @@ func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2
 		rx, ry = rx*scale, ry*scale
 	}
 	below := (rx*y1)*(rx*y1) + (ry*x1)*(ry*x1)
-	root := math.Sqrt(max(((rx*ry)*(rx*ry)-below)/below, 0.0))
+	rad := ((rx*ry)*(rx*ry) - below) / below
+	if math.IsNaN(rad) || math.IsInf(rad, 0) {
+		o.lineTo(to[0], to[1])
+		return
+	}
+	if !(rad > 0) {
+		rad = 0
+	}
+	root := math.Sqrt(rad)
 	if large == sweep {
 		root = -root
 	}
@@ -119,8 +132,16 @@ func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2
 	} else if sweep && around < 0.0 {
 		around += 2.0 * math.Pi
 	}
+	if !isFinitePoint(centre) || math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(around) || math.IsInf(around, 0) {
+		o.lineTo(to[0], to[1])
+		return
+	}
 
-	parts := int(max(math.Ceil(math.Abs(around)/(math.Pi/2.0)-1e-9), 1.0))
+	partsF := math.Ceil(math.Abs(around)/(math.Pi/2.0) - 1e-9)
+	if !(partsF > 1.0) {
+		partsF = 1.0
+	}
+	parts := min(int(partsF), 4)
 	step := around / float64(parts)
 	handle := (4.0 / 3.0) * math.Tan(step/4.0)
 	point := func(theta float64) (place, going [2]float64) {
@@ -135,6 +156,7 @@ func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2
 		}
 		return place, going
 	}
+	var segs [4][3][2]float64
 	for part := range parts {
 		fromAngle := start + step*float64(part)
 		toAngle := start + step*float64(part+1)
@@ -144,11 +166,16 @@ func (o *outline) arcTo(radii [2]float64, turn float64, large, sweep bool, to [2
 		if part+1 == parts {
 			end = to
 		}
-		o.curveTo(
-			[2]float64{p1[0] + handle*d1[0], p1[1] + handle*d1[1]},
-			[2]float64{p2[0] - handle*d2[0], p2[1] - handle*d2[1]},
-			end,
-		)
+		c1 := [2]float64{p1[0] + handle*d1[0], p1[1] + handle*d1[1]}
+		c2 := [2]float64{p2[0] - handle*d2[0], p2[1] - handle*d2[1]}
+		if !isFinitePoint(c1) || !isFinitePoint(c2) || !isFinitePoint(end) {
+			o.lineTo(to[0], to[1])
+			return
+		}
+		segs[part] = [3][2]float64{c1, c2, end}
+	}
+	for _, seg := range segs[:parts] {
+		o.curveTo(seg[0], seg[1], seg[2])
 	}
 }
 
@@ -699,7 +726,7 @@ func Read(text string) (*Drawing, error) {
 			return nil, err
 		}
 	}
-	if width <= 0.0 || height <= 0.0 {
+	if math.IsNaN(width) || math.IsNaN(height) || math.IsInf(width, 0) || math.IsInf(height, 0) || !(width >= 1e-6 && height >= 1e-6) {
 		return nil, badRefusal("it has no size")
 	}
 
@@ -731,45 +758,4 @@ func Read(text string) (*Drawing, error) {
 		Content:   w.content.String(),
 		Opacities: w.opacities,
 	}, nil
-}
-
-// RenderToPDF converts svg to PDF content stream operators positioned inside
-// the rectangle (x, y, width, height) specified in 1/1000pt units. Each entry
-// of extGStates is a PDF ExtGState dictionary entry of the form
-// "/G<n> << /ca <fill> /CA <stroke> >>".
-func RenderToPDF(svg string, x, y, width, height int64) (content string, extGStates []string, err error) {
-	d, err := Read(svg)
-	if err != nil {
-		return "", nil, err
-	}
-	w := float64(width) / 1000.0
-	h := float64(height) / 1000.0
-	across, up := w/d.Width, h/d.Height
-	if !d.Stretch {
-		scale := min(across, up)
-		across, up = scale, scale
-	}
-	tx := float64(x)/1000.0 + (w-across*d.Width)/2.0
-	ty := float64(y)/1000.0 + (h-up*d.Height)/2.0
-
-	var b strings.Builder
-	b.WriteString("q ")
-	b.WriteString(FormatNumber(across, 6))
-	b.WriteString(" 0 0 ")
-	b.WriteString(FormatNumber(up, 6))
-	b.WriteByte(' ')
-	b.WriteString(FormatNumber(tx, 4))
-	b.WriteByte(' ')
-	b.WriteString(FormatNumber(ty, 4))
-	b.WriteString(" cm\n")
-	b.WriteString(d.Content)
-	b.WriteString("Q\n")
-
-	if len(d.Opacities) > 0 {
-		extGStates = make([]string, len(d.Opacities))
-		for i, op := range d.Opacities {
-			extGStates[i] = fmt.Sprintf("/G%d << /ca %s /CA %s >>", i, op[0], op[1])
-		}
-	}
-	return b.String(), extGStates, nil
 }

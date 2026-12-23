@@ -102,6 +102,16 @@ func TestSVGSize(t *testing.T) {
 			wantOK: false,
 		},
 		{
+			name:   "malformed duplicate viewBox clears previous value",
+			src:    `<svg viewBox="0 0 10 20" viewBox="0 0 -1 -1">`,
+			wantOK: false,
+		},
+		{
+			name:   "unparseable duplicate viewBox clears previous value",
+			src:    `<svg viewBox="0 0 10 20" viewBox="0 0 1234567890123 1">`,
+			wantOK: false,
+		},
+		{
 			name:   "empty svg tag",
 			src:    `<svg>`,
 			wantOK: false,

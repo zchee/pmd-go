@@ -42,6 +42,9 @@ func unsupportedRefusal(what string) error {
 // fractional digits, stripping trailing zeros, a trailing decimal point, and
 // negative zero.
 func FormatNumber(value float64, places int) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "0"
+	}
 	text := strconv.FormatFloat(value, 'f', places, 64)
 	if strings.ContainsRune(text, '.') {
 		text = strings.TrimRight(text, "0")
@@ -643,12 +646,20 @@ func parseTransforms(text string) ([][6]float64, error) {
 			if len(n) != 1 {
 				return nil, wrong()
 			}
-			m = [6]float64{1, 0, math.Tan(n[0] * math.Pi / 180.0), 1, 0, 0}
+			t := math.Tan(n[0] * math.Pi / 180.0)
+			if math.IsNaN(t) || math.IsInf(t, 0) || math.Abs(t) > 1e6 {
+				return nil, wrong()
+			}
+			m = [6]float64{1, 0, t, 1, 0, 0}
 		case "skewY":
 			if len(n) != 1 {
 				return nil, wrong()
 			}
-			m = [6]float64{1, math.Tan(n[0] * math.Pi / 180.0), 0, 1, 0, 0}
+			t := math.Tan(n[0] * math.Pi / 180.0)
+			if math.IsNaN(t) || math.IsInf(t, 0) || math.Abs(t) > 1e6 {
+				return nil, wrong()
+			}
+			m = [6]float64{1, t, 0, 1, 0, 0}
 		default:
 			return nil, wrong()
 		}

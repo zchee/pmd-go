@@ -2,6 +2,7 @@ package svgdraw
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -51,6 +52,8 @@ func TestViewBoxAndDimensions(t *testing.T) {
 		`<svg width="10"/>`,
 		`<svg viewBox="0 0 10"/>`,
 		`<svg viewBox="0 0 0 10"/>`,
+		`<svg viewBox="0 0 1e-320 1e-320"/>`,
+		`<svg width="1e-9" height="1e-9"/>`,
 		`<html/>`,
 		`<svg viewBox="0 0 1 1">`,
 		`<svg viewBox="0 0 1 1"><g></svg>`,
@@ -170,6 +173,7 @@ func TestPathCommands(t *testing.T) {
 		{"M0 0A5 5 0 0110 0", "0 0 m 0 -2.7614 2.2386 -5 5 -5 c 7.7614 -5 10 -2.7614 10 0 c"},
 		{"M0 0a5 5 0 0 0 10 0", "0 0 m 0 2.7614 2.2386 5 5 5 c 7.7614 5 10 2.7614 10 0 c"},
 		{"M0 0A0 5 0 0 1 10 0", "0 0 m 10 0 l"},
+		{"M0 0A1e-12 1e-12 0 0 1 10 0", "0 0 m 10 0 l"},
 	}
 	for _, tc := range tests {
 		if got := pathOps(tc.d); got != tc.want {
@@ -222,31 +226,32 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
-func TestRenderToPDF(t *testing.T) {
-	svg := `<svg viewBox="5 5 40 20"><circle r="9" fill-opacity=".5"/></svg>`
-	content, states, err := RenderToPDF(svg, 10_000, 50_000, 30_000, 30_000)
-	if err != nil {
-		t.Fatalf("RenderToPDF failed: %v", err)
+func TestArcToExtremeRadii(t *testing.T) {
+	cases := []struct {
+		name  string
+		radii [2]float64
+		turn  float64
+		want  string
+	}{
+		{"nan rx", [2]float64{math.NaN(), 5}, 0, "0 0 m\n10 0 l\n"},
+		{"inf ry", [2]float64{5, math.Inf(1)}, 0, "0 0 m\n10 0 l\n"},
+		{"sub-epsilon", [2]float64{1e-12, 5}, 0, "0 0 m\n10 0 l\n"},
+		{"overflowing root", [2]float64{1e150, 1e150}, 0, "0 0 m\n10 0 l\n"},
+		{"huge radii nan rad", [2]float64{1e308, 1e308}, 0, "0 0 m\n10 0 l\n"},
+		{"nan turn", [2]float64{5, 5}, math.NaN(), "0 0 m\n10 0 l\n"},
 	}
-	if !strings.HasPrefix(content, "q 0.75 0 0 0.75 10 57.5 cm\n1 0 0 -1 -5 25 cm\n") {
-		t.Errorf("unexpected centered placement: %q", content)
-	}
-	if !strings.HasSuffix(content, "Q\n") {
-		t.Errorf("missing closing Q: %q", content)
-	}
-	if len(states) != 1 || states[0] != "/G0 << /ca 0.5 /CA 1 >>" {
-		t.Errorf("extGStates = %v, want [/G0 << /ca 0.5 /CA 1 >>]", states)
-	}
-
-	stretchSVG := `<svg viewBox="0 0 40 20" preserveAspectRatio="none"><rect width="40" height="20"/></svg>`
-	stretched, states, err := RenderToPDF(stretchSVG, 0, 0, 40_000, 40_000)
-	if err != nil {
-		t.Fatalf("RenderToPDF stretch failed: %v", err)
-	}
-	if !strings.HasPrefix(stretched, "q 1 0 0 2 0 0 cm\n") {
-		t.Errorf("unexpected stretched placement: %q", stretched)
-	}
-	if len(states) != 0 {
-		t.Errorf("unexpected extGStates for opaque svg: %v", states)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var o outline
+			o.moveTo(0, 0)
+			o.arcTo(tc.radii, tc.turn, false, true, [2]float64{10, 0})
+			got := o.ops.String()
+			if strings.Contains(got, "NaN") || strings.Contains(got, "Inf") {
+				t.Fatalf("arcTo emitted non-finite output: %q", got)
+			}
+			if got != tc.want {
+				t.Errorf("arcTo(%v, %v) = %q, want %q", tc.radii, tc.turn, got, tc.want)
+			}
+		})
 	}
 }
