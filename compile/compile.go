@@ -214,9 +214,23 @@ func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(s, "\r", "\n")
 }
 
+func normalizeInput(s string) string {
+	s = normalizeNewlines(s)
+	if strings.ContainsRune(s, '\x00') {
+		s = strings.ReplaceAll(s, "\x00", "\uFFFD")
+	}
+	return s
+}
+
 // Compile compiles a Markdown document into a strict, valid PMD 0.1 document.
 func Compile(source string, sources Sources) (*Compiled, error) {
-	markdown := normalizeNewlines(source)
+	if !utf8.ValidString(source) {
+		return nil, &Error{Text: "the Markdown input is not valid UTF-8"}
+	}
+	if sources.Style != nil && !utf8.ValidString(*sources.Style) {
+		return nil, &Error{Text: "the style sheet is not valid UTF-8"}
+	}
+	markdown := normalizeInput(source)
 	md := readMarkdown(markdown)
 	notes := md.notes
 
@@ -261,10 +275,13 @@ func Compile(source string, sources Sources) (*Compiled, error) {
 		}
 	}
 	if !wroteWithLinks {
-		var uw *Unwritable
-		body, uw = WriteBody(blocks)
-		if uw != nil {
-			return nil, &Error{Line: new(uw.Line), Text: uw.Reason}
+		var err error
+		body, err = WriteBody(blocks)
+		if err != nil {
+			if uw, ok := errors.AsType[*Unwritable](err); ok {
+				return nil, &Error{Line: new(uw.Line), Text: uw.Reason}
+			}
+			return nil, &Error{Text: err.Error()}
 		}
 	}
 
@@ -314,10 +331,9 @@ func Compile(source string, sources Sources) (*Compiled, error) {
 
 	var lines []linePair
 	var problem *parser.Error
-	var pe *parser.Error
 	doc, perr := parser.Parse(text)
 	if perr != nil {
-		if errors.As(perr, &pe) {
+		if pe, ok := errors.AsType[*parser.Error](perr); ok {
 			problem = pe
 		} else {
 			return nil, &Error{Text: fmt.Sprintf("the file would not be valid PMD: %v", perr)}

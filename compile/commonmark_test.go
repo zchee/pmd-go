@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -322,13 +323,17 @@ func TestCommonMarkExamplesRoundTrip(t *testing.T) {
 			continue
 		}
 		read++
-		text, uw := WriteBody(doc.Body)
-		if uw != nil {
+		text, err := WriteBody(doc.Body)
+		if err != nil {
 			if startsWithATag(doc.Body) {
 				tags++
 				continue
 			}
-			t.Errorf("example %d: read and not written (%s)\n  markdown: %q", i+1, uw.Reason, ex)
+			if uw, ok := errors.AsType[*Unwritable](err); ok {
+				t.Errorf("example %d: read and not written (%s)\n  markdown: %q", i+1, uw.Reason, ex)
+			} else {
+				t.Errorf("example %d: read and not written (%v)\n  markdown: %q", i+1, err, ex)
+			}
 			continue
 		}
 		again, err := parser.Parse(pmdFile(text))
@@ -555,14 +560,18 @@ func TestRandomTidyTreeRoundTrips(t *testing.T) {
 	written, nested, beside, struck, other := 0, 0, 0, 0, 0
 	for range 1000 {
 		blocks := Tidy(randBlocks(2))
-		text, uw := WriteBody(blocks)
-		if uw == nil {
+		text, err := WriteBody(blocks)
+		if err == nil {
 			got := parseBodyBare(t, text)
 			if !blocksEqual(got, Bare(blocks)) {
 				t.Fatalf("round-trip mismatch:\n%s", text)
 			}
 			written++
 			continue
+		}
+		uw, ok := errors.AsType[*Unwritable](err)
+		if !ok {
+			t.Fatalf("unexpected error type %T: %v", err, err)
 		}
 		switch {
 		case strings.HasPrefix(uw.Reason, "emphasis is nested"):

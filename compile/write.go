@@ -24,7 +24,7 @@ func (u *Unwritable) Error() string {
 // WriteBody serializes blocks into canonical PMD body text (with no trailing
 // newline). It returns an *Unwritable error unless the serialized text parses
 // back to an equivalent block tree.
-func WriteBody(blocks []parser.Block) (string, *Unwritable) {
+func WriteBody(blocks []parser.Block) (string, error) {
 	texts := make([]string, 0, len(blocks))
 	marks := listMarks(blocks, 0)
 
@@ -69,8 +69,7 @@ func verifyReading(text string, blocks []parser.Block) (*parser.Error, error) {
 	file := "%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n" + text + "\n%PMD:end\n"
 	doc, perr := parser.Parse(file)
 	if perr != nil {
-		var pe *parser.Error
-		errors.As(perr, &pe)
+		pe, _ := errors.AsType[*parser.Error](perr)
 		return pe, perr
 	}
 	if !blocksEqual(Bare(doc.Body), Bare(blocks)) {
@@ -275,7 +274,7 @@ func stuckEmph(inlines []parser.Inline, hasBefore bool, before rune, hasAfter bo
 		in := &inlines[i]
 		isStruck := in.Kind == parser.InlineStrike
 		var bHas, aHas bool
-		bCh, aCh := parser.NoRune, parser.NoRune
+		var bCh, aCh rune
 		if i > 0 {
 			bCh, bHas = inlineEdge(&inlines[i-1], true, isStruck)
 		} else if inside != 0 && (inside == '~') != isStruck {

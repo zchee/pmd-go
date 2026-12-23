@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,10 @@ func mustWrite(t *testing.T, blocks ...parser.Block) string {
 	t.Helper()
 	s, err := WriteBody(blocks)
 	if err != nil {
-		t.Fatalf("WriteBody failed at line %d: %s", err.Line, err.Reason)
+		if uw, ok := errors.AsType[*Unwritable](err); ok {
+			t.Fatalf("WriteBody failed at line %d: %s", uw.Line, uw.Reason)
+		}
+		t.Fatalf("WriteBody failed: %v", err)
 	}
 	return s
 }
@@ -57,9 +61,12 @@ func TestEverySampleRoundTrips(t *testing.T) {
 		if perr != nil {
 			t.Fatalf("%s: parser.Parse: %v", name, perr)
 		}
-		text, uw := WriteBody(doc.Body)
-		if uw != nil {
-			t.Fatalf("%s: WriteBody: line %d: %s", name, uw.Line, uw.Reason)
+		text, err := WriteBody(doc.Body)
+		if err != nil {
+			if uw, ok := errors.AsType[*Unwritable](err); ok {
+				t.Fatalf("%s: WriteBody: line %d: %s", name, uw.Line, uw.Reason)
+			}
+			t.Fatalf("%s: WriteBody: %v", name, err)
 		}
 		got := parseBodyBare(t, text)
 		want := Bare(doc.Body)
@@ -451,14 +458,18 @@ func TestHeadingsAndEmphasisAlternation(t *testing.T) {
 }
 
 func TestUnwritableCauses(t *testing.T) {
-	strong := func(s string) parser.Inline { return parser.Inline{Kind: parser.InlineStrong, Content: []parser.Inline{tInline(s)}} }
+	strong := func(s string) parser.Inline {
+		return parser.Inline{Kind: parser.InlineStrong, Content: []parser.Inline{tInline(s)}}
+	}
 	nested := pBlock(
 		tInline("x"),
 		parser.Inline{Kind: parser.InlineEmph, Content: []parser.Inline{tInline("a"), strong("b")}},
 		strong("c"),
 		tInline("y"),
 	)
-	if _, err := WriteBody([]parser.Block{nested}); err == nil || !strings.HasPrefix(err.Reason, "emphasis is nested") {
+	if _, err := WriteBody([]parser.Block{nested}); err == nil {
+		t.Errorf("expected nested error")
+	} else if uw, ok := errors.AsType[*Unwritable](err); !ok || !strings.HasPrefix(uw.Reason, "emphasis is nested") {
 		t.Errorf("nested error = %v", err)
 	}
 
@@ -476,7 +487,9 @@ func TestUnwritableCauses(t *testing.T) {
 	if got := mustWrite(t, tbl(`a\\|b`)); got != "| `a\\\\\\|b` |\n|---|" {
 		t.Errorf("got %q", got)
 	}
-	if _, err := WriteBody([]parser.Block{tbl(`a\|b`)}); err == nil || err.Line != 7 || !strings.Contains(err.Reason, "code span") {
+	if _, err := WriteBody([]parser.Block{tbl(`a\|b`)}); err == nil {
+		t.Errorf("expected pipe error")
+	} else if uw, ok := errors.AsType[*Unwritable](err); !ok || uw.Line != 7 || !strings.Contains(uw.Reason, "code span") {
 		t.Errorf("pipe error = %v", err)
 	}
 
@@ -484,7 +497,9 @@ func TestUnwritableCauses(t *testing.T) {
 	for range 33 {
 		deep = parser.Block{Kind: parser.BlockQuote, Children: []parser.Block{deep}}
 	}
-	if _, err := WriteBody([]parser.Block{deep}); err == nil || !strings.HasSuffix(err.Reason, "[too-deep]") {
+	if _, err := WriteBody([]parser.Block{deep}); err == nil {
+		t.Errorf("expected deep error")
+	} else if uw, ok := errors.AsType[*Unwritable](err); !ok || !strings.HasSuffix(uw.Reason, "[too-deep]") {
 		t.Errorf("deep error = %v", err)
 	}
 }

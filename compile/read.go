@@ -25,8 +25,9 @@ type markdownDoc struct {
 }
 
 const (
-	maxBlockDepth = 32
-	leftOutNote   = "a comment in HTML is left out"
+	maxBlockDepth          = 32
+	maxParseContainerDepth = 64
+	leftOutNote            = "a comment in HTML is left out"
 )
 
 type parseMode struct {
@@ -749,7 +750,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			// Check for lazy continuation or new block interrupting paragraph.
 		}
 
-	// Parse new block openers.
+		// Parse new block openers.
 		for {
 			tip := container
 			if tip.kind == bkFencedCode || tip.kind == bkIndentedCode || tip.kind == bkHTML || tip.kind == bkTable {
@@ -849,6 +850,9 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			// Blockquote: >
 			if r[0] == '>' {
 				closeForOpener(curLine, false)
+				if countDepth(stack) >= maxParseContainerDepth {
+					break
+				}
 				if mode.pmdMode && countDepth(stack) >= maxBlockDepth {
 					res.err = parser.NewError(curLine, "too-deep", "blocks nested too deeply")
 					return res
@@ -982,6 +986,9 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				}
 				if canInterrupt {
 					closeForOpener(curLine, true)
+					if countDepth(stack) >= maxParseContainerDepth {
+						break
+					}
 					if mode.pmdMode && countDepth(stack) >= maxBlockDepth {
 						res.err = parser.NewError(curLine, "too-deep", "blocks nested too deeply")
 						return res
