@@ -542,9 +542,6 @@ func collectSaid(inlines []parser.Inline, out *[]string) {
 	}
 }
 
-// objectChar is the placeholder character for images, fields, and page references.
-const objectChar = '\uFFFC'
-
 // textOfInlines flattens inline AST nodes into plain text matching PMD's quote
 // matching rules.
 func textOfInlines(inlines []parser.Inline) string {
