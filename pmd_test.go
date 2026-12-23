@@ -59,6 +59,7 @@ func TestFacadeConstantsAndTypes(t *testing.T) {
 	assertType[func([]pmd.Block) []pmd.Block](pmd.Tidy)
 	var (
 		_ pmd.Item
+		_ pmd.FieldItem
 		_ pmd.Part
 		_ pmd.TextRun
 		_ pmd.Glyph

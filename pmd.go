@@ -51,10 +51,11 @@ type (
 
 // Types re-exported from layout.
 type (
-	Layout   = layout.Result
-	Item     = layout.Item
-	ItemKind = layout.ItemKind
-	Part     = layout.Part
+	Layout    = layout.Result
+	Item      = layout.Item
+	ItemKind  = layout.ItemKind
+	FieldItem = layout.FieldItem
+	Part      = layout.Part
 	PartKind = layout.PartKind
 	TextRun  = layout.TextRun
 	Glyph    = layout.Glyph
