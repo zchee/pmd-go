@@ -638,7 +638,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 							break
 						}
 					}
-					cur.skipAllSpaces()
+					cur.advanceSpaces(min(ind, b.itemIndent))
 					b.lastLineBlank = true
 					b.lastLine = curLine
 					matched++
@@ -922,7 +922,7 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			// GFM pipe table delimiter row (ONLY when paragraph has 1 line — matches pulldown-cmark & pmd-parser!).
 			if mode.gfmTables && allMatched && container.kind == bkParagraph && len(container.lines) == 1 {
 				if align, delimBare, ok := parseDelimiterRow(r); ok {
-					pr := splitTableRow(container.lines[0])
+					pr := splitTableRow(container.lines[0], mode.pmdMode)
 					if pr.hasPipe && len(pr.rawCells) == len(align) {
 						hdr := parseTableRow(container.line, container.lines[0], len(align), mode)
 						container.kind = bkTable
@@ -1600,7 +1600,7 @@ type parsedTableRow struct {
 	bare     bool
 }
 
-func splitTableRow(t string) parsedTableRow {
+func splitTableRow(t string, pmdMode bool) parsedTableRow {
 	t = strings.Trim(t, " \t")
 	opened := strings.HasPrefix(t, "|")
 	var cells []string
@@ -1613,7 +1613,11 @@ func splitTableRow(t string) parsedTableRow {
 	for i < len(t) {
 		switch t[i] {
 		case '\\':
-			i += 2
+			if pmdMode || (i+1 < len(t) && t[i+1] == '|') {
+				i += 2
+			} else {
+				i++
+			}
 		case '|':
 			cells = append(cells, strings.Trim(t[start:i], " \t"))
 			hasPipe = true
@@ -1646,7 +1650,7 @@ func splitTableRow(t string) parsedTableRow {
 }
 
 func parseTableRow(line int, t string, colCount int, mode parseMode) parser.TableRow {
-	pr := splitTableRow(t)
+	pr := splitTableRow(t, mode.pmdMode)
 	cells := make([]parser.Cell, len(pr.rawCells))
 	for i, s := range pr.rawCells {
 		cells[i] = parser.Cell{
@@ -1678,7 +1682,7 @@ func parseDelimiterRow(t string) ([]parser.Align, bool, bool) {
 			return nil, false, false
 		}
 	}
-	pr := splitTableRow(t)
+	pr := splitTableRow(t, false)
 	if !pr.hasPipe || len(pr.rawCells) == 0 || !pr.attrs.IsEmpty() {
 		return nil, false, false
 	}
