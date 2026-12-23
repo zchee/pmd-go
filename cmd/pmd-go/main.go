@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/zchee/pmd-go/compile"
 	"github.com/zchee/pmd-go/layout"
@@ -52,6 +53,19 @@ func main() {
 func usage() int {
 	fmt.Fprintln(os.Stderr, usageText)
 	return exitUsage
+}
+
+func readUTF8File(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", path, err)
+		return "", false
+	}
+	if !utf8.Valid(data) {
+		fmt.Fprintf(os.Stderr, "%s: stream did not contain valid UTF-8\n", path)
+		return "", false
+	}
+	return string(data), true
 }
 
 func writeFile(path string, data []byte) error {
@@ -132,12 +146,10 @@ func run(args []string) int {
 		return usage()
 	}
 
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %s\n", path, err)
+	read, ok := readUTF8File(path)
+	if !ok {
 		return exitUsage
 	}
-	read := string(raw)
 
 	// Commands that change the text do so first, so that what they write
 	// is checked as any other file is.
@@ -151,13 +163,21 @@ func run(args []string) int {
 		}
 		changed = &text
 	case "fill":
-		text := read
-		for _, spec := range values {
+		type fieldSpec struct {
+			name  string
+			value string
+		}
+		specs := make([]fieldSpec, len(values))
+		for i, spec := range values {
 			name, value, ok := strings.Cut(spec, "=")
 			if !ok {
 				return usage()
 			}
-			next, editErr := parser.WithField(text, name, new(value))
+			specs[i] = fieldSpec{name: name, value: value}
+		}
+		text := read
+		for _, spec := range specs {
+			next, editErr := parser.WithField(text, spec.name, new(spec.value))
 			if editErr != nil {
 				fmt.Fprintf(os.Stderr, "%s:%s\n", path, editErr)
 				return exitError
@@ -195,7 +215,7 @@ func run(args []string) int {
 	painted := (command == "pdf" || command == "svg") && doc.Layout != nil
 	// Pages are for someone else to read, so the section is painted only
 	// if it matches the document's layout, or if --as-recorded was passed.
-	if painted && !asRecorded && doc.Layout != nil {
+	if painted && !asRecorded {
 		res, confirmErr := layout.Compute(doc)
 		if confirmErr == nil {
 			confirmErr = res.Confirm(doc.Layout)
@@ -244,11 +264,9 @@ func run(args []string) int {
 
 	switch command {
 	case "check":
-		if doc.Layout != nil {
-			if confirmErr := res.Confirm(doc.Layout); confirmErr != nil {
-				fmt.Fprintf(os.Stderr, "%s:%s\n", path, confirmErr)
-				return exitError
-			}
+		if confirmErr := res.Confirm(doc.Layout); confirmErr != nil {
+			fmt.Fprintf(os.Stderr, "%s:%s\n", path, confirmErr)
+			return exitError
 		}
 		fmt.Printf("%s: ok, and its layout section is the layout of the document\n", path)
 	case "layout":
@@ -303,30 +321,25 @@ func run(args []string) int {
 // runCompile compiles markdown into the PMD file output. Nothing is written
 // if the resulting document would be invalid or could not be laid out.
 func runCompile(markdown, output string, style *string) int {
-	readFile := func(path string) (string, bool) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", path, err)
-			return "", false
-		}
-		return string(data), true
-	}
-
-	source, ok := readFile(markdown)
+	source, ok := readUTF8File(markdown)
 	if !ok {
 		return exitUsage
 	}
 	var sheet *string
 	if style != nil {
-		text, ok := readFile(*style)
+		text, ok := readUTF8File(*style)
 		if !ok {
 			return exitUsage
 		}
 		sheet = &text
 	}
 
-	// Relative paths resolve beside the file that names them.
+	// Relative paths resolve beside the file that names them; absolute paths
+	// are used as-is.
 	beside := func(file, path string) string {
+		if filepath.IsAbs(path) {
+			return path
+		}
 		return filepath.Join(filepath.Dir(file), path)
 	}
 	load := func(origin compile.Origin, path string) ([]byte, error) {

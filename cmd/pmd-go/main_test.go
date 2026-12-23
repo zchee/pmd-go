@@ -206,6 +206,18 @@ func TestFillRefusesInvalidValues(t *testing.T) {
 	if bare.code != 2 {
 		t.Fatalf("bare fill code = %d, want 2\n%s", bare.code, bare.combined())
 	}
+
+	// All positional arguments must be checked for '=' before semantic validation.
+	mixed := runCLI(t, bin, "fill", form, out, "colour=blue", "missingeq")
+	if mixed.code != 2 {
+		t.Fatalf("mixed invalid fill code = %d, want 2\n%s", mixed.code, mixed.combined())
+	}
+	if !strings.Contains(mixed.stderr, "usage: pmd ") {
+		t.Fatalf("mixed invalid fill missing usage:\n%s", mixed.stderr)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("mixed invalid fill wrote output file %s", out)
+	}
 }
 
 func TestRecordedLayoutIsRecordedAgain(t *testing.T) {
@@ -553,5 +565,107 @@ func TestInvalidArgsAndIOErrorsExit2(t *testing.T) {
 		if res.code != 2 {
 			t.Errorf("io args %v: code = %d, want 2\n%s", args, res.code, res.combined())
 		}
+	}
+}
+
+func TestInvalidUTF8Exits2(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	badPMD := filepath.Join(dir, "bad.pmd")
+	badMD := filepath.Join(dir, "bad.md")
+	badCSS := filepath.Join(dir, "bad.css")
+	goodMD := filepath.Join(dir, "good.md")
+	out := filepath.Join(dir, "out")
+
+	invalid := []byte{'#', ' ', 0xff, 0xfe, '\n'}
+	for _, p := range []string{badPMD, badMD, badCSS} {
+		if err := os.WriteFile(p, invalid, 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	writeTestFile(t, goodMD, "# Title\n\nBody.\n")
+
+	cases := []struct {
+		args []string
+		file string
+	}{
+		{[]string{"check", badPMD}, badPMD},
+		{[]string{"json", badPMD}, badPMD},
+		{[]string{"layout", badPMD}, badPMD},
+		{[]string{"record", badPMD, out}, badPMD},
+		{[]string{"pdf", badPMD, out}, badPMD},
+		{[]string{"svg", badPMD, out}, badPMD},
+		{[]string{"recalc", badPMD, out}, badPMD},
+		{[]string{"fill", badPMD, out, "a=b"}, badPMD},
+		{[]string{"compile", badMD, out}, badMD},
+		{[]string{"compile", goodMD, out, badCSS}, badCSS},
+	}
+	for _, tc := range cases {
+		res := runCLI(t, bin, tc.args...)
+		if res.code != 2 {
+			t.Errorf("args %v: code = %d, want 2\n%s", tc.args, res.code, res.combined())
+		}
+		want := tc.file + ": stream did not contain valid UTF-8"
+		if !strings.Contains(res.stderr, want) {
+			t.Errorf("args %v: stderr = %q, want substring %q", tc.args, res.stderr, want)
+		}
+		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("args %v: unexpectedly wrote output %s", tc.args, out)
+		}
+	}
+}
+
+func TestCompileAbsoluteAssetPaths(t *testing.T) {
+	bin := buildBinary(t)
+	dir := t.TempDir()
+	assetDir := filepath.Join(dir, "assets")
+	workDir := filepath.Join(dir, "work")
+	if err := os.MkdirAll(assetDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", assetDir, err)
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", workDir, err)
+	}
+
+	absImg := filepath.Join(assetDir, "abs-chart.svg")
+	chart := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>` + "\n"
+	writeTestFile(t, absImg, chart)
+
+	fontSrc := filepath.Join("..", "..", "compile", "fonts", "serif-regular.ttf")
+	fontData, err := os.ReadFile(fontSrc)
+	if err != nil {
+		t.Fatalf("read font %s: %v", fontSrc, err)
+	}
+	absFont := filepath.Join(assetDir, "abs-body.ttf")
+	if err := os.WriteFile(absFont, fontData, 0o644); err != nil {
+		t.Fatalf("write %s: %v", absFont, err)
+	}
+
+	mdPath := filepath.Join(workDir, "doc.md")
+	cssPath := filepath.Join(workDir, "custom.css")
+	outPath := filepath.Join(workDir, "doc.pmd")
+
+	md := "# Absolute Paths\n\n![Abs chart](" + absImg + ")\n"
+	css := "@font-face { font-family: \"AbsBody\"; src: url(" + absFont + "); font-weight: 400; font-style: normal; }\nbody, h1 { font-family: \"AbsBody\"; font-weight: 400; font-style: normal; }\n"
+	writeTestFile(t, mdPath, md)
+	writeTestFile(t, cssPath, css)
+
+	res := runCLI(t, bin, "compile", mdPath, outPath, cssPath)
+	if res.code != 0 {
+		t.Fatalf("compile abs paths code = %d, want 0\n%s", res.code, res.combined())
+	}
+	outBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", outPath, err)
+	}
+	outText := string(outBytes)
+	if !strings.Contains(outText, "![Abs chart](asset:abs-chart)") {
+		t.Fatalf("compiled PMD missing embedded absolute image:\n%s", outText)
+	}
+	if !strings.Contains(outText, "src: url(asset:abs-body);") {
+		t.Fatalf("compiled PMD missing embedded absolute font url:\n%s", outText)
+	}
+	if check := runCLI(t, bin, "check", outPath); check.code != 0 {
+		t.Fatalf("check %s failed (%d):\n%s", outPath, check.code, check.combined())
 	}
 }
