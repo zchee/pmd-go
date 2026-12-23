@@ -61,4 +61,4 @@ bench.txt
 *.pprof
 
 # binary
-pmd-go
+/pmd-go
