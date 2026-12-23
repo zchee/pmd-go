@@ -3,32 +3,9 @@ package parser
 import (
 	"slices"
 	"strings"
+
+	"github.com/zchee/pmd-go/internal/mdlex"
 )
-
-func isASCIIAlpha(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isASCIILower(b byte) bool {
-	return b >= 'a' && b <= 'z'
-}
-
-func isASCIIDigit(b byte) bool {
-	return b >= '0' && b <= '9'
-}
-
-func isASCIIAlnum(b byte) bool {
-	return isASCIIAlpha(b) || isASCIIDigit(b)
-}
-
-func isASCIIPunct(b byte) bool {
-	return (b >= '!' && b <= '/') || (b >= ':' && b <= '@') ||
-		(b >= '[' && b <= '`') || (b >= '{' && b <= '~')
-}
-
-func isASCIIControl(b byte) bool {
-	return b < 0x20 || b == 0x7f
-}
 
 func isAttrName(s string) bool {
 	if len(s) == 0 {
@@ -36,7 +13,7 @@ func isAttrName(s string) bool {
 	}
 	for i := range len(s) {
 		b := s[i]
-		if !isASCIIAlnum(b) && b != '-' && b != '_' && b != ':' {
+		if !mdlex.IsASCIIAlnum(b) && b != '-' && b != '_' && b != ':' {
 			return false
 		}
 	}
@@ -44,12 +21,12 @@ func isAttrName(s string) bool {
 }
 
 func isAttrKey(s string) bool {
-	if len(s) == 0 || !isASCIIAlpha(s[0]) {
+	if len(s) == 0 || !mdlex.IsASCIIAlpha(s[0]) {
 		return false
 	}
 	for i := range len(s) {
 		b := s[i]
-		if !isASCIIAlnum(b) && b != '-' && b != '_' {
+		if !mdlex.IsASCIIAlnum(b) && b != '-' && b != '_' {
 			return false
 		}
 	}
@@ -58,36 +35,19 @@ func isAttrKey(s string) bool {
 
 // ParseAttrs parses a whole `{#id .class key=value key="quoted value"}` block.
 func ParseAttrs(s string) (Attrs, bool) {
-	return parseAttrs(s)
-}
-
-// ParseAttrsAt parses the attribute block that s starts with, returning it
-// and the byte offset immediately after its closing brace.
-func ParseAttrsAt(s string) (Attrs, int, bool) {
-	return parseAttrsAt(s)
-}
-
-// SplitTrailingAttrs splits "Title {#id}" into its text and attributes.
-// Text without a valid trailing attribute block is returned whole.
-func SplitTrailingAttrs(s string) (string, Attrs) {
-	return splitTrailingAttrs(s)
-}
-
-// parseAttrs parses a whole `{#id .class key=value key="quoted value"}` block.
-func parseAttrs(s string) (Attrs, bool) {
-	attrs, end, ok := parseAttrsAt(s)
+	attrs, end, ok := ParseAttrsAt(s)
 	if !ok || end != len(s) {
 		return Attrs{}, false
 	}
 	return attrs, true
 }
 
-// parseAttrsAt parses the attribute block that s starts with, returning it
+// ParseAttrsAt parses the attribute block that s starts with, returning it
 // and the byte offset immediately after its closing brace.
 //
 // Parsing stops at the first byte that is not valid attribute syntax so a
 // failed attempt costs no more than the valid prefix before it.
-func parseAttrsAt(s string) (Attrs, int, bool) {
+func ParseAttrsAt(s string) (Attrs, int, bool) {
 	if len(s) == 0 || s[0] != '{' {
 		return Attrs{}, 0, false
 	}
@@ -194,15 +154,15 @@ func parseAttrsAt(s string) (Attrs, int, bool) {
 	return attrs, i + 1, true
 }
 
-// splitTrailingAttrs splits "Title {#id}" into its text and attributes.
+// SplitTrailingAttrs splits "Title {#id}" into its text and attributes.
 // Text without a valid trailing attribute block is returned whole.
-func splitTrailingAttrs(s string) (string, Attrs) {
+func SplitTrailingAttrs(s string) (string, Attrs) {
 	if !strings.HasSuffix(s, "}") {
 		return s, Attrs{}
 	}
 	for open := range len(s) {
 		if s[open] == '{' && (open == 0 || s[open-1] == ' ') {
-			if attrs, ok := parseAttrs(s[open:]); ok {
+			if attrs, ok := ParseAttrs(s[open:]); ok {
 				return strings.TrimRight(s[:open], " \t"), attrs
 			}
 		}

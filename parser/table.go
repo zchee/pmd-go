@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/num128"
 )
 
@@ -27,12 +28,12 @@ func (c *Column) Number(cell Cell) (string, bool) {
 }
 
 func isTableName(name string) bool {
-	if len(name) == 0 || !isASCIILower(name[0]) {
+	if len(name) == 0 || !mdlex.IsASCIILower(name[0]) {
 		return false
 	}
 	for i := range len(name) {
 		b := name[i]
-		if !isASCIILower(b) && !isASCIIDigit(b) && b != '_' {
+		if !mdlex.IsASCIILower(b) && !mdlex.IsASCIIDigit(b) && b != '_' {
 			return false
 		}
 	}
@@ -44,7 +45,7 @@ func parseTableCount(value string, maxVal int) (int, bool) {
 		return 0, false
 	}
 	for i := range len(value) {
-		if !isASCIIDigit(value[i]) {
+		if !mdlex.IsASCIIDigit(value[i]) {
 			return 0, false
 		}
 	}

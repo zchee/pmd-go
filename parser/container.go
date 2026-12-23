@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/zchee/pmd-go/internal/mdlex"
 )
 
 const (
@@ -396,7 +398,7 @@ func parseVersion(s string) (Version, bool) {
 			return 0, false
 		}
 		for i := range len(p) {
-			if !isASCIIDigit(p[i]) {
+			if !mdlex.IsASCIIDigit(p[i]) {
 				return 0, false
 			}
 		}
@@ -450,12 +452,12 @@ func parseAsset(sec section) (Asset, error) {
 		return Asset{}, bad("expected `%PMD:asset <id> <media-type> <encoding>`")
 	}
 	id, mediaType, encName := args[0], args[1], args[2]
-	if len(id) == 0 || (!isASCIILower(id[0]) && !isASCIIDigit(id[0])) {
+	if len(id) == 0 || (!mdlex.IsASCIILower(id[0]) && !mdlex.IsASCIIDigit(id[0])) {
 		return Asset{}, bad("asset ids use lowercase letters, digits, `-`, `_` and `.`")
 	}
 	for i := range len(id) {
 		c := id[i]
-		if !isASCIILower(c) && !isASCIIDigit(c) && c != '-' && c != '_' && c != '.' {
+		if !mdlex.IsASCIILower(c) && !mdlex.IsASCIIDigit(c) && c != '-' && c != '_' && c != '.' {
 			return Asset{}, bad("asset ids use lowercase letters, digits, `-`, `_` and `.`")
 		}
 	}

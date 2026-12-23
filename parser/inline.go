@@ -2,18 +2,14 @@ package parser
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/ucd16"
 )
 
-const (
-	// maxInlineDepth caps nesting of emphasis, links, and inline directives.
-	maxInlineDepth uint8 = 32
-	// maxLinkParens caps nested parentheses inside unbracketed link targets.
-	maxLinkParens = 8
-)
+// maxInlineDepth caps nesting of emphasis, links, and inline directives.
+const maxInlineDepth uint8 = 32
 
 type inlineNodeKind uint8
 
@@ -134,7 +130,7 @@ func parseInlines(src string, named *definitions) []Inline {
 			if pos+1 < len(src) && src[pos+1] == '\n' {
 				pushBreak(InlineHardBreak)
 				pos = skipSpaces(src, pos+2)
-			} else if pos+1 < len(src) && isASCIIPunct(src[pos+1]) {
+			} else if pos+1 < len(src) && mdlex.IsASCIIPunct(src[pos+1]) {
 				text.WriteByte(src[pos+1])
 				pos += 2
 			} else {
@@ -206,7 +202,7 @@ func parseInlines(src string, named *definitions) []Inline {
 			joined := false
 			if pos > 0 {
 				prev, _ := utf8.DecodeLastRuneInString(src[:pos])
-				joined = unicode.IsLetter(prev) || unicode.IsNumber(prev) || prev == ':'
+				joined = ucd16.IsAlphanumeric(prev) || prev == ':'
 			}
 			after := pos + 1
 			if !joined {
@@ -217,7 +213,7 @@ func parseInlines(src string, named *definitions) []Inline {
 			var leafLen int
 			hasLeaf := false
 			if len(name) > 0 && after < len(src) && src[after] == '{' {
-				leafAttrs, leafLen, hasLeaf = parseAttrsAt(src[after:])
+				leafAttrs, leafLen, hasLeaf = ParseAttrsAt(src[after:])
 			}
 			switch {
 			case hasLeaf:
@@ -283,7 +279,7 @@ func parseInlines(src string, named *definitions) []Inline {
 						hasClosed = true
 					}
 				case openerDirective:
-					attrs, attrLen, ok := parseAttrsAt(src[pos+1:])
+					attrs, attrLen, ok := ParseAttrsAt(src[pos+1:])
 					if !ok {
 						attrs = Attrs{}
 						attrLen = 0
@@ -405,7 +401,7 @@ func parseAutolink(s string) (string, int, bool) {
 	end := 1
 	for end < len(s) {
 		b := s[end]
-		if b == '<' || b == '>' || b == ' ' || isASCIIControl(b) {
+		if b == '<' || b == '>' || b == ' ' || mdlex.IsASCIIControl(b) {
 			break
 		}
 		end++
@@ -415,10 +411,10 @@ func parseAutolink(s string) (string, int, bool) {
 	}
 	inner := s[1:end]
 	scheme := 0
-	for scheme < len(inner) && (isASCIIAlnum(inner[scheme]) || inner[scheme] == '+' || inner[scheme] == '.' || inner[scheme] == '-') {
+	for scheme < len(inner) && (mdlex.IsASCIIAlnum(inner[scheme]) || inner[scheme] == '+' || inner[scheme] == '.' || inner[scheme] == '-') {
 		scheme++
 	}
-	if scheme >= 2 && scheme <= 32 && isASCIIAlpha(inner[0]) && scheme < len(inner) && inner[scheme] == ':' {
+	if scheme >= 2 && scheme <= 32 && mdlex.IsASCIIAlpha(inner[0]) && scheme < len(inner) && inner[scheme] == ':' {
 		return inner, end + 1, true
 	}
 	local, host, ok := strings.Cut(inner, "@")
@@ -427,7 +423,7 @@ func parseAutolink(s string) (string, int, bool) {
 	}
 	for i := range len(local) {
 		c := local[i]
-		if !isASCIIAlnum(c) && !strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", rune(c)) {
+		if !mdlex.IsASCIIAlnum(c) && !strings.ContainsRune(".!#$%&'*+/=?^_`{|}~-", rune(c)) {
 			return "", 0, false
 		}
 	}
@@ -437,7 +433,7 @@ func parseAutolink(s string) (string, int, bool) {
 		}
 		for i := range len(label) {
 			c := label[i]
-			if !isASCIIAlnum(c) && c != '-' {
+			if !mdlex.IsASCIIAlnum(c) && c != '-' {
 				return "", 0, false
 			}
 		}
@@ -446,11 +442,11 @@ func parseAutolink(s string) (string, int, bool) {
 }
 
 func directiveNameLen(s string) int {
-	if len(s) == 0 || !isASCIILower(s[0]) {
+	if len(s) == 0 || !mdlex.IsASCIILower(s[0]) {
 		return 0
 	}
 	i := 0
-	for i < len(s) && (isASCIILower(s[i]) || isASCIIDigit(s[i]) || s[i] == '-') {
+	for i < len(s) && (mdlex.IsASCIILower(s[i]) || mdlex.IsASCIIDigit(s[i]) || s[i] == '-') {
 		i++
 	}
 	return i
@@ -522,22 +518,22 @@ func destination(src string, at int) (target, title string, next int, ok bool) {
 	if at >= len(src) || src[at] != '(' {
 		return "", "", 0, false
 	}
-	target, i, ok := targetAt(src, skipBlank(src, at+1))
+	target, i, ok := mdlex.TargetAt(src, mdlex.SkipBlank(src, at+1))
 	if !ok {
 		return "", "", 0, false
 	}
-	after := skipBlank(src, i)
+	after := mdlex.SkipBlank(src, i)
 	if after < len(src) && src[after] == ')' {
 		return target, "", after + 1, true
 	}
 	if after == i {
 		return "", "", 0, false
 	}
-	title, i, ok = titleAt(src, after)
+	title, i, ok = mdlex.TitleAt(src, after)
 	if !ok {
 		return "", "", 0, false
 	}
-	i = skipBlank(src, i)
+	i = mdlex.SkipBlank(src, i)
 	if i >= len(src) || src[i] != ')' {
 		return "", "", 0, false
 	}
@@ -551,7 +547,7 @@ func referenceAt(src string, textFrom, textTo int, holds bool, named *definition
 	after := textTo + 1
 	var label string
 	var end int
-	if closePos, found := labelAt(src, after); found {
+	if closePos, found := mdlex.LabelAt(src, after); found {
 		label = src[after+1 : closePos-1]
 		end = closePos
 	} else if holds {
@@ -568,131 +564,6 @@ func referenceAt(src string, textFrom, textTo int, holds bool, named *definition
 		return "", "", 0, false
 	}
 	return target, title, end, true
-}
-
-func writeOneTargetChar(src string, out *strings.Builder, i *int) {
-	c := src[*i]
-	switch {
-	case c == '\\' && *i+1 < len(src) && isASCIIPunct(src[*i+1]):
-		out.WriteByte(src[*i+1])
-		*i += 2
-	case c == '&':
-		if chars, n, ok := ucd16.Reference(src[*i:]); ok {
-			out.WriteString(chars)
-			*i += n
-		} else {
-			out.WriteByte('&')
-			*i++
-		}
-	default:
-		r, size := utf8.DecodeRuneInString(src[*i:])
-		out.WriteRune(r)
-		if size < 1 {
-			size = 1
-		}
-		*i += size
-	}
-}
-
-func targetAt(src string, at int) (string, int, bool) {
-	var out strings.Builder
-	i := at
-	if i < len(src) && src[i] == '<' {
-		i++
-		for {
-			if i >= len(src) {
-				return "", 0, false
-			}
-			switch src[i] {
-			case '>':
-				return out.String(), i + 1, true
-			case '<', '\n':
-				return "", 0, false
-			default:
-				writeOneTargetChar(src, &out, &i)
-			}
-		}
-	}
-	parens := 0
-	for i < len(src) {
-		c := src[i]
-		switch {
-		case c == ')' && parens == 0:
-			return out.String(), i, true
-		case c == ')':
-			parens--
-			out.WriteByte(')')
-			i++
-		case c == '(' && parens == maxLinkParens:
-			return "", 0, false
-		case c == '(':
-			parens++
-			out.WriteByte('(')
-			i++
-		case c == ' ' || isASCIIControl(c):
-			if parens != 0 {
-				return "", 0, false
-			}
-			return out.String(), i, true
-		default:
-			writeOneTargetChar(src, &out, &i)
-		}
-	}
-	if parens != 0 {
-		return "", 0, false
-	}
-	return out.String(), i, true
-}
-
-func titleAt(src string, at int) (string, int, bool) {
-	if at >= len(src) {
-		return "", 0, false
-	}
-	var closeByte byte
-	switch src[at] {
-	case '(':
-		closeByte = ')'
-	case '"', '\'':
-		closeByte = src[at]
-	default:
-		return "", 0, false
-	}
-	var title strings.Builder
-	i := at + 1
-	for {
-		if i >= len(src) {
-			return "", 0, false
-		}
-		c := src[i]
-		switch {
-		case c == closeByte:
-			return title.String(), i + 1, true
-		case c == '(' && closeByte == ')':
-			return "", 0, false
-		case c == '\n':
-			next := skipBlank(src, i)
-			if next < len(src) && src[next] == '\n' {
-				return "", 0, false
-			}
-			writeOneTargetChar(src, &title, &i)
-		default:
-			writeOneTargetChar(src, &title, &i)
-		}
-	}
-}
-
-func skipBlank(s string, at int) int {
-	blank := func(pos int) int {
-		for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
-			pos++
-		}
-		return pos
-	}
-	end := blank(at)
-	if end < len(s) && s[end] == '\n' {
-		return blank(end + 1)
-	}
-	return end
 }
 
 // Flanking reports whether a delimiter run of mark ('*', '_', or '~') can open

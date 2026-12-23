@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/zchee/pmd-go/internal/mdlex"
 )
 
 func writeRecordWord(out *strings.Builder, word string) {
@@ -63,7 +65,7 @@ func parseRecordNumber(word string) (int64, bool) {
 		return 0, false
 	}
 	for i := range len(digits) {
-		if !isASCIIDigit(digits[i]) {
+		if !mdlex.IsASCIIDigit(digits[i]) {
 			return 0, false
 		}
 	}
@@ -91,7 +93,7 @@ func parseRecordColor(word string) (RGB, bool) {
 	}
 	for i := range 6 {
 		b := word[i]
-		if !isASCIIDigit(b) && (b < 'a' || b > 'f') {
+		if !mdlex.IsASCIIDigit(b) && (b < 'a' || b > 'f') {
 			return RGB{}, false
 		}
 	}

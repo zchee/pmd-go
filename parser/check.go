@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/zchee/pmd-go/internal/mdlex"
 )
 
 // Check validates all whole-document rules in SPEC.md §4 and returns errors in
@@ -593,12 +595,12 @@ func (c *checker) target(target string, isImage bool, line int) {
 }
 
 func isFieldName(name string) bool {
-	if len(name) == 0 || !isASCIILower(name[0]) {
+	if len(name) == 0 || !mdlex.IsASCIILower(name[0]) {
 		return false
 	}
 	for i := range len(name) {
 		b := name[i]
-		if !isASCIILower(b) && !isASCIIDigit(b) && b != '-' {
+		if !mdlex.IsASCIILower(b) && !mdlex.IsASCIIDigit(b) && b != '-' {
 			return false
 		}
 	}
@@ -615,7 +617,7 @@ func IsLanguageTag(tag string) bool {
 		return false
 	}
 	for i := range len(primary) {
-		if !isASCIIAlpha(primary[i]) {
+		if !mdlex.IsASCIIAlpha(primary[i]) {
 			return false
 		}
 	}
@@ -624,7 +626,7 @@ func IsLanguageTag(tag string) bool {
 			return false
 		}
 		for i := range len(part) {
-			if !isASCIIAlnum(part[i]) {
+			if !mdlex.IsASCIIAlnum(part[i]) {
 				return false
 			}
 		}
@@ -641,7 +643,7 @@ func IsDate(s string) bool {
 		}
 		head := in[:digits]
 		for i := range digits {
-			if !isASCIIDigit(head[i]) {
+			if !mdlex.IsASCIIDigit(head[i]) {
 				return 0, "", false
 			}
 		}
@@ -736,12 +738,12 @@ func IsDate(s string) bool {
 
 func hasURIScheme(target string) bool {
 	scheme, _, ok := strings.Cut(target, ":")
-	if !ok || len(scheme) == 0 || !isASCIIAlpha(scheme[0]) {
+	if !ok || len(scheme) == 0 || !mdlex.IsASCIIAlpha(scheme[0]) {
 		return false
 	}
 	for i := range len(scheme) {
 		b := scheme[i]
-		if !isASCIIAlnum(b) && b != '+' && b != '.' && b != '-' {
+		if !mdlex.IsASCIIAlnum(b) && b != '+' && b != '.' && b != '-' {
 			return false
 		}
 	}

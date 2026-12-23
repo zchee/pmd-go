@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/ucd16"
 )
 
@@ -278,7 +279,7 @@ doneHeld:
 		closesDir := spaces < 4 && colons >= 3 && isBlankLine(after.text[colons:])
 		inDir := len(r.open) > 0 && r.open[len(r.open)-1].kind == holdDirective
 		toBlank := r.leaf.ends == htmlEndsBlankInterrupt || r.leaf.ends == htmlEndsBlankNonInterrupt
-		if !((closesDir && inDir) || (toBlank && isBlankLine(rest.text))) {
+		if !(closesDir && inDir) && !(toBlank && isBlankLine(rest.text)) {
 			r.leaf.lines = append(r.leaf.lines, writtenLine(rest))
 			if htmlBlockEnds(r.leaf.ends, rest.text) {
 				r.closeLeaf()
@@ -330,7 +331,7 @@ doneHeld:
 					emptied = true
 					continue
 				}
-				content, attrs := splitTrailingAttrs(rem)
+				content, attrs := SplitTrailingAttrs(rem)
 				r.push(Block{
 					Line:    startLine,
 					Kind:    BlockHeading,
@@ -399,7 +400,7 @@ doneHeld:
 			})
 		case startHeading:
 			r.closeLeaf()
-			content, attrs := splitTrailingAttrs(st.text)
+			content, attrs := SplitTrailingAttrs(st.text)
 			r.push(Block{
 				Line:    ln.no,
 				Kind:    BlockHeading,
@@ -728,7 +729,7 @@ func lazyContinuation(rest lineRest) (string, bool) {
 }
 
 func startOf(t string, inPara bool) lineStart {
-	if ends, ok := htmlBlockStart(t); ok && !(inPara && ends == htmlEndsBlankNonInterrupt) {
+	if ends, ok := htmlBlockStart(t); ok && (!inPara || ends != htmlEndsBlankNonInterrupt) {
 		return lineStart{kind: startHTML, htmlEnd: ends}
 	}
 	if ch, n, info, ok := fenceOpen(t); ok {
@@ -877,19 +878,19 @@ func directiveHead(rest string) (string, Attrs, bool) {
 	}
 	name := rest[:split]
 	tail := strings.Trim(rest[split:], " \t")
-	if len(name) == 0 || !isASCIILower(name[0]) {
+	if len(name) == 0 || !mdlex.IsASCIILower(name[0]) {
 		return "", Attrs{}, false
 	}
 	for i := range len(name) {
 		c := name[i]
-		if !isASCIILower(c) && !isASCIIDigit(c) && c != '-' {
+		if !mdlex.IsASCIILower(c) && !mdlex.IsASCIIDigit(c) && c != '-' {
 			return "", Attrs{}, false
 		}
 	}
 	if len(tail) == 0 {
 		return name, Attrs{}, true
 	}
-	attrs, ok := parseAttrs(tail)
+	attrs, ok := ParseAttrs(tail)
 	if !ok {
 		return "", Attrs{}, false
 	}
@@ -922,7 +923,7 @@ func listMarker(t string) (mark byte, hasNum bool, num uint64, width int, ok boo
 		return t[0], false, 0, 1, true
 	}
 	digits := 0
-	for digits < len(t) && isASCIIDigit(t[digits]) {
+	for digits < len(t) && mdlex.IsASCIIDigit(t[digits]) {
 		digits++
 	}
 	if digits >= 1 && digits <= 9 && digits < len(t) && (t[digits] == '.' || t[digits] == ')') && ends(digits+1) {
@@ -963,7 +964,7 @@ func splitTableRow(t string) rawTableRow {
 			i++
 			rest := strings.TrimLeft(t[start:], " \t")
 			if strings.HasPrefix(rest, "{") {
-				if attrs, ok := parseAttrs(rest); ok {
+				if attrs, ok := ParseAttrs(rest); ok {
 					return rawTableRow{
 						cells: cells,
 						attrs: attrs,
@@ -983,7 +984,7 @@ func splitTableRow(t string) rawTableRow {
 	return rawTableRow{
 		cells: cells,
 		pipes: pipes,
-		bare:  !(opened && closed && len(t) > 1),
+		bare:  !opened || !closed || len(t) <= 1,
 	}
 }
 

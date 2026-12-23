@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/zchee/pmd-go/internal/mdlex"
 	"github.com/zchee/pmd-go/internal/num128"
 )
 
@@ -142,11 +143,11 @@ func (p *formulaParser) take(keep func(byte) bool) string {
 }
 
 func (p *formulaParser) name() (string, error) {
-	if !isASCIILower(p.peek()) {
+	if !mdlex.IsASCIILower(p.peek()) {
 		return "", errMsg(p.unexpected())
 	}
 	return p.take(func(b byte) bool {
-		return isASCIILower(b) || isASCIIDigit(b) || b == '_'
+		return mdlex.IsASCIILower(b) || mdlex.IsASCIIDigit(b) || b == '_'
 	}), nil
 }
 
@@ -226,16 +227,16 @@ func (p *formulaParser) factor() error {
 		if err := p.expect(')'); err != nil {
 			return err
 		}
-	case isASCIIDigit(b):
+	case mdlex.IsASCIIDigit(b):
 		digits := p.take(func(c byte) bool {
-			return isASCIIDigit(c) || c == '.'
+			return mdlex.IsASCIIDigit(c) || c == '.'
 		})
 		num, ok := num128.ParseLiteral(digits)
 		if !ok {
 			return errMsg(fmt.Sprintf("`%s` is not a number of at most 18 digits such as `0.22`", digits))
 		}
 		p.steps = append(p.steps, formulaStep{kind: stepNumber, number: num})
-	case isASCIILower(b):
+	case mdlex.IsASCIILower(b):
 		name, err := p.name()
 		if err != nil {
 			return err
@@ -306,7 +307,7 @@ func (p *formulaParser) function(name string) error {
 			return err
 		}
 		p.peek()
-		digits := p.take(isASCIIDigit)
+		digits := p.take(mdlex.IsASCIIDigit)
 		if len(digits) != 1 {
 			return errMsg(fmt.Sprintf("`round` takes a number of decimals from 0 to %d", num128.MaxDecimals))
 		}
