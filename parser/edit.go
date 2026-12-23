@@ -1,6 +1,9 @@
 package parser
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // Recalculated returns src with every table formula cell updated to match its
 // formula result while preserving pipe alignment where the new number fits.
@@ -55,7 +58,7 @@ func withTableCell(line string, column int, value string) (string, bool) {
 				trimmed := strings.TrimSpace(held)
 				after := 1
 				if len(trimmed) > 0 {
-					after = max(len(held)-len(strings.TrimRight(held, " \t\n\r")), 1)
+					after = max(len(held)-len(strings.TrimRightFunc(held, unicode.IsSpace)), 1)
 				}
 				before := max(len(held)-after-len(value), 1)
 				var out strings.Builder

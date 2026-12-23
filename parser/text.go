@@ -1,6 +1,9 @@
 package parser
 
-import "strings"
+import (
+	"bytes"
+	"unicode/utf8"
+)
 
 // objectReplacement stands for an image, form field, or page reference.
 const objectReplacement = '\uFFFC'
@@ -8,23 +11,23 @@ const objectReplacement = '\uFFFC'
 // TextOf returns the plain text of a block's inline content as matched by a
 // comment's quote attribute (SPEC.md §2.4).
 func TextOf(inlines []Inline) string {
-	var out strings.Builder
+	var out []byte
 	collectQuoteText(inlines, &out)
-	return strings.TrimRight(out.String(), " ")
+	return string(bytes.TrimRight(out, " "))
 }
 
-func pushQuoteRune(out *strings.Builder, r rune) {
+func pushQuoteRune(out *[]byte, r rune) {
+	b := *out
 	if r == ' ' || r == '\t' || r == '\n' {
-		s := out.String()
-		if len(s) > 0 && s[len(s)-1] != ' ' && s[len(s)-1] != '\n' {
-			out.WriteByte(' ')
+		if len(b) > 0 && b[len(b)-1] != ' ' && b[len(b)-1] != '\n' {
+			*out = append(b, ' ')
 		}
 		return
 	}
-	out.WriteRune(r)
+	*out = utf8.AppendRune(b, r)
 }
 
-func collectQuoteText(inlines []Inline, out *strings.Builder) {
+func collectQuoteText(inlines []Inline, out *[]byte) {
 	for i := range inlines {
 		in := &inlines[i]
 		switch in.Kind {
@@ -35,23 +38,22 @@ func collectQuoteText(inlines []Inline, out *strings.Builder) {
 		case InlineEmph, InlineStrong, InlineStrike, InlineLink:
 			collectQuoteText(in.Content, out)
 		case InlineImage:
-			out.WriteRune(objectReplacement)
+			*out = utf8.AppendRune(*out, objectReplacement)
 		case InlineDirective:
 			switch in.Name {
 			case "page", "field", "check", "choice":
-				out.WriteRune(objectReplacement)
+				*out = utf8.AppendRune(*out, objectReplacement)
 			default:
 				collectQuoteText(in.Content, out)
 			}
 		case InlineSoftBreak:
 			pushQuoteRune(out, ' ')
 		case InlineHardBreak:
-			s := out.String()
-			if len(s) > 0 && s[len(s)-1] == ' ' {
-				out.Reset()
-				out.WriteString(s[:len(s)-1])
+			b := *out
+			if len(b) > 0 && b[len(b)-1] == ' ' {
+				b = b[:len(b)-1]
 			}
-			out.WriteByte('\n')
+			*out = append(b, '\n')
 		}
 	}
 }

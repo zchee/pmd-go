@@ -190,6 +190,9 @@ func ParseRecorded(raw *Raw) (*Recorded, error) {
 			if !ok1 || !ok2 || !ok3 || w <= 0 || h <= 0 {
 				return nil, bad("expected `page <width> <height> <label>`")
 			}
+			if len(rec.Pages) > 0 && (w != rec.Pages[0].Width || h != rec.Pages[0].Height) {
+				return nil, bad("all pages must have the same size")
+			}
 			rec.Pages = append(rec.Pages, RecordedPage{
 				Line:   line,
 				Width:  w,

@@ -279,7 +279,7 @@ doneHeld:
 		closesDir := spaces < 4 && colons >= 3 && isBlankLine(after.text[colons:])
 		inDir := len(r.open) > 0 && r.open[len(r.open)-1].kind == holdDirective
 		toBlank := r.leaf.ends == htmlEndsBlankInterrupt || r.leaf.ends == htmlEndsBlankNonInterrupt
-		if !(closesDir && inDir) && !(toBlank && isBlankLine(rest.text)) {
+		if (!closesDir || !inDir) && (!toBlank || !isBlankLine(rest.text)) {
 			r.leaf.lines = append(r.leaf.lines, writtenLine(rest))
 			if htmlBlockEnds(r.leaf.ends, rest.text) {
 				r.closeLeaf()

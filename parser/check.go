@@ -2,7 +2,9 @@ package parser
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,8 +15,8 @@ import (
 // Check validates all whole-document rules in SPEC.md §4 and returns errors in
 // stable file-line order.
 func Check(doc *Document) []*Error {
-	errors, _ := examine(doc)
-	return errors
+	errs, _ := examine(doc)
+	return errs
 }
 
 func tableFixes(doc *Document) []tableFix {
@@ -23,17 +25,18 @@ func tableFixes(doc *Document) []tableFix {
 }
 
 func examine(doc *Document) ([]*Error, []tableFix) {
-	var errors []*Error
-	ids := make(map[string]struct{})
-	collectIDs(doc.Body, ids, &errors)
+	var errs []*Error
+	bodyIDs := make(map[string]bool)
+	collectIDs(doc.Body, bodyIDs, &errs)
+	allIDs := maps.Clone(bodyIDs)
 	if doc.Comments != nil {
-		collectIDs(doc.Comments.Blocks, ids, &errors)
+		collectIDs(doc.Comments.Blocks, allIDs, &errs)
 	}
 	c := checker{
 		doc:    doc,
-		ids:    ids,
+		ids:    bodyIDs,
 		fields: make(map[string]checkedField),
-		errors: errors,
+		errors: errs,
 	}
 	c.meta()
 	c.blocks(doc.Body)
@@ -43,7 +46,9 @@ func examine(doc *Document) ([]*Error, []tableFix) {
 	c.layout()
 	for i := range doc.Assets {
 		if _, err := doc.Assets[i].Bytes(); err != nil {
-			c.errors = append(c.errors, err.(*Error))
+			if pe, ok := errors.AsType[*Error](err); ok {
+				c.errors = append(c.errors, pe)
+			}
 		}
 	}
 	slices.SortStableFunc(c.errors, func(a, b *Error) int {
@@ -52,17 +57,17 @@ func examine(doc *Document) ([]*Error, []tableFix) {
 	return c.errors, c.fixes
 }
 
-func collectIDs(blocks []Block, ids map[string]struct{}, errors *[]*Error) {
+func collectIDs(blocks []Block, ids map[string]bool, errs *[]*Error) {
 	add := func(attrs *Attrs, line int) {
 		if !attrs.HasID {
 			return
 		}
-		if _, exists := ids[attrs.ID]; exists {
-			*errors = append(*errors, NewError(line, "duplicate-id",
+		if ids[attrs.ID] {
+			*errs = append(*errs, NewError(line, "duplicate-id",
 				fmt.Sprintf("id `%s` is used more than once", attrs.ID)))
 			return
 		}
-		ids[attrs.ID] = struct{}{}
+		ids[attrs.ID] = true
 	}
 	var walkInlines func(inlines []Inline, line int)
 	walkInlines = func(inlines []Inline, line int) {
@@ -87,12 +92,12 @@ func collectIDs(blocks []Block, ids map[string]struct{}, errors *[]*Error) {
 			walkInlines(b.Content, b.Line)
 		case BlockDirective:
 			add(&b.Attrs, b.Line)
-			collectIDs(b.Children, ids, errors)
+			collectIDs(b.Children, ids, errs)
 		case BlockQuote:
-			collectIDs(b.Children, ids, errors)
+			collectIDs(b.Children, ids, errs)
 		case BlockList:
 			for _, item := range b.Items {
-				collectIDs(item, ids, errors)
+				collectIDs(item, ids, errs)
 			}
 		case BlockTable:
 			for _, row := range b.Head {
@@ -126,7 +131,7 @@ type checkedField struct {
 
 type checker struct {
 	doc        *Document
-	ids        map[string]struct{}
+	ids        map[string]bool
 	fields     map[string]checkedField
 	inComments bool
 	inTable    bool
@@ -150,13 +155,13 @@ func blocksByLine(blocks []Block, found map[int]*Block) {
 }
 
 func (c *checker) meta() {
-	seen := make(map[string]struct{}, len(c.doc.Meta))
+	seen := make(map[string]bool, len(c.doc.Meta))
 	for i, e := range c.doc.Meta {
 		line := 3 + i
 		single := e.Key == "title" || e.Key == "date" || e.Key == "lang" || e.Key == "subject"
 		var msg string
 		switch {
-		case single && func() bool { _, ok := seen[e.Key]; return ok }():
+		case single && seen[e.Key]:
 			msg = fmt.Sprintf("`%s` may appear only once", e.Key)
 		case e.Key == "date" && !IsDate(e.Value):
 			msg = fmt.Sprintf("`%s` is not a date such as `2026-10-05`", e.Value)
@@ -166,7 +171,7 @@ func (c *checker) meta() {
 		if len(msg) > 0 {
 			c.errors = append(c.errors, NewError(line, "bad-meta", msg))
 		}
-		seen[e.Key] = struct{}{}
+		seen[e.Key] = true
 	}
 }
 
@@ -188,7 +193,9 @@ func (c *checker) blocks(blocks []Block) {
 		if b.Kind == BlockDirective && b.Name == "table" {
 			tbl, err := ReadTable(b.Line, b.Attrs, b.Children)
 			if err != nil {
-				c.errors = append(c.errors, err.(*Error))
+				if pe, ok := errors.AsType[*Error](err); ok {
+					c.errors = append(c.errors, pe)
+				}
 			} else {
 				tbl.checkWithFixes(&c.errors, &c.fixes)
 			}
@@ -344,15 +351,15 @@ func (c *checker) field(kind string, attrs *Attrs, content []Inline, line int) {
 		return
 	}
 	if kind != "choice" {
-		if _, exists := c.fields[name]; exists {
-			bad(fmt.Sprintf("the name `%s` is used by more than one field", name))
-			return
-		}
 		fk := fieldText
 		if kind == "check" {
 			fk = fieldCheck
 		}
+		_, exists := c.fields[name]
 		c.fields[name] = checkedField{kind: fk}
+		if exists {
+			bad(fmt.Sprintf("the name `%s` is used by more than one field", name))
+		}
 		return
 	}
 	val, ok := attrs.Get("value")
@@ -383,7 +390,9 @@ func (c *checker) layout() {
 	}
 	rec, err := ParseRecorded(c.doc.Layout)
 	if err != nil {
-		c.errors = append(c.errors, err.(*Error))
+		if pe, ok := errors.AsType[*Error](err); ok {
+			c.errors = append(c.errors, pe)
+		}
 		return
 	}
 	mediaOf := func(id string) (string, bool) {
@@ -563,7 +572,7 @@ func (c *checker) pageReference(attrs *Attrs, content []Inline, line int) {
 			"a page reference is written `:page{of=<id>}`, with no content"))
 		return
 	}
-	if _, exists := c.ids[id]; !exists {
+	if !c.ids[id] {
 		c.errors = append(c.errors, NewError(line, "unknown-id",
 			fmt.Sprintf("nothing in the document has the id `%s`", id)))
 	}
@@ -582,7 +591,7 @@ func (c *checker) target(target string, isImage bool, line int) {
 			fmt.Sprintf("images must be embedded: `%s` is not an `asset:<id>` target", target)))
 	case strings.HasPrefix(target, "#"):
 		id := target[1:]
-		if _, ok := c.ids[id]; !ok {
+		if !c.ids[id] {
 			c.errors = append(c.errors, NewError(line, "unknown-id",
 				fmt.Sprintf("nothing in the document has the id `%s`", id)))
 		}
