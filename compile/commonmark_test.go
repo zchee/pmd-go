@@ -463,8 +463,7 @@ func TestRandomTidyTreeRoundTrips(t *testing.T) {
 		return out
 	}
 	var randBlocks func(depth int) []parser.Block
-	var randBlock func(depth int) parser.Block
-	randBlock = func(depth int) parser.Block {
+	randBlock := func(depth int) parser.Block {
 		kinds := 9
 		if depth == 0 {
 			kinds = 5

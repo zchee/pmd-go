@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/zchee/pmd-go/internal/mdlex"
+	"github.com/zchee/pmd-go/internal/ucd16"
 	"github.com/zchee/pmd-go/parser"
 )
 
@@ -470,7 +471,7 @@ func collectAnchors(blocks []parser.Block) []headingAnchor {
 					raw := strings.TrimSpace(strings.ToLower(plainText(b.Content)))
 					var slug strings.Builder
 					for _, ch := range raw {
-						if unicode.IsLetter(ch) || unicode.IsNumber(ch) || ch == ' ' || ch == '-' || ch == '_' {
+						if ucd16.IsAlphanumeric(ch) || ch == ' ' || ch == '-' || ch == '_' {
 							if ch == ' ' {
 								slug.WriteByte('-')
 							} else {

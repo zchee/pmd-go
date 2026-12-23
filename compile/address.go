@@ -6,6 +6,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/zchee/pmd-go/internal/mdlex"
+	"github.com/zchee/pmd-go/internal/ucd16"
 )
 
 // hostMax is the longest host name considered for a GFM autolink.
@@ -38,6 +41,7 @@ func Addresses(text string, starts bool) []Address {
 	for at, ch := range text {
 		if at >= done {
 			rest := text[at:]
+			matchedWeb := false
 			if opens(hasBefore, before) {
 				if length, target, ok := onTheWeb(rest); ok {
 					done = at + length
@@ -46,29 +50,10 @@ func Addresses(text string, starts bool) []Address {
 						End:    done,
 						Target: target,
 					})
-				} else if ch == '@' {
-					floor := done
-					if sign >= 0 && sign+1 > floor {
-						floor = sign + 1
-					}
-					if start, end, ok := mail(text, at, floor); ok {
-						bHas := false
-						var bCh rune
-						if start > 0 {
-							bCh, _ = utf8.DecodeLastRuneInString(text[:start])
-							bHas = true
-						}
-						if opens(bHas, bCh) {
-							done = end
-							found = append(found, Address{
-								Start:  start,
-								End:    end,
-								Target: "mailto:" + text[start:end],
-							})
-						}
-					}
+					matchedWeb = true
 				}
-			} else if ch == '@' {
+			}
+			if !matchedWeb && ch == '@' {
 				floor := done
 				if sign >= 0 && sign+1 > floor {
 					floor = sign + 1
@@ -140,7 +125,7 @@ func onTheWeb(rest string) (int, string, bool) {
 				goto hostDone
 			}
 		default:
-			if !unicode.IsLetter(ch) && !unicode.IsDigit(ch) && ch != '-' {
+			if !ucd16.IsAlphanumeric(ch) && ch != '-' {
 				goto hostDone
 			}
 		}
@@ -169,7 +154,7 @@ hostDone:
 }
 
 func inHost(ch rune) bool {
-	return unicode.IsLetter(ch) || unicode.IsDigit(ch) || ch == '_' || ch == '-'
+	return ucd16.IsAlphanumeric(ch) || ch == '_' || ch == '-'
 }
 
 // trimmedLen returns the byte length of address without trailing punctuation,
@@ -191,7 +176,7 @@ func trimmedLen(address string) int {
 		case ';':
 			before := rest[:len(rest)-1]
 			nameEnd := len(before)
-			for nameEnd > 0 && isASCIIAlphaByte(before[nameEnd-1]) {
+			for nameEnd > 0 && mdlex.IsASCIIAlpha(before[nameEnd-1]) {
 				nameEnd--
 			}
 			if nameEnd < len(before) && nameEnd > 0 && before[nameEnd-1] == '&' {
@@ -209,7 +194,7 @@ func trimmedLen(address string) int {
 // mail finds an email autolink spanning the '@' at sign, starting at or after floor.
 func mail(text string, sign, floor int) (int, int, bool) {
 	isLocal := func(b byte) bool {
-		return isASCIIAlnumByte(b) || b == '.' || b == '-' || b == '_' || b == '+'
+		return mdlex.IsASCIIAlnum(b) || b == '.' || b == '-' || b == '_' || b == '+'
 	}
 	start := sign
 	for start > floor && isLocal(text[start-1]) {
@@ -226,12 +211,12 @@ func mail(text string, sign, floor int) (int, int, bool) {
 		b := host[at]
 		switch {
 		case b == '.':
-			if at > 0 && at+1 < len(host) && isASCIIAlnumByte(host[at+1]) {
+			if at > 0 && at+1 < len(host) && mdlex.IsASCIIAlnum(host[at+1]) {
 				parts++
 			} else {
 				goto mailHostDone
 			}
-		case isASCIIAlnumByte(b) || b == '-' || b == '_':
+		case mdlex.IsASCIIAlnum(b) || b == '-' || b == '_':
 		default:
 			goto mailHostDone
 		}
@@ -244,19 +229,11 @@ mailHostDone:
 	if end == 0 || parts == 0 {
 		return 0, 0, false
 	}
-	if !isASCIIAlnumByte(host[end-1]) {
+	if !mdlex.IsASCIIAlnum(host[end-1]) {
 		return 0, 0, false
 	}
 	if end < len(host) && host[end] == '@' {
 		return 0, 0, false
 	}
 	return start, sign + 1 + end, true
-}
-
-func isASCIIAlphaByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
-}
-
-func isASCIIAlnumByte(b byte) bool {
-	return isASCIIAlphaByte(b) || (b >= '0' && b <= '9')
 }

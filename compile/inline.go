@@ -343,22 +343,20 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 		case '[':
 			// Footnote reference: [^label]
 			if len(opts.footnotes) > 0 && pos+1 < len(src) && src[pos+1] == '^' {
-				if closeIdx := strings.IndexByte(src[pos+2:], ']'); closeIdx > 0 {
+				if closeIdx, ok := findFootnoteClose(src[pos+2:]); ok {
 					label := src[pos+2 : pos+2+closeIdx]
-					if !strings.ContainsAny(label, "[\n") {
-						if id, ok := opts.footnotes[label]; ok {
-							flushText()
-							nodes = append(nodes, inlineNode{
-								kind: nodeInline,
-								inline: parser.Inline{
-									Kind:    parser.InlineLink,
-									Target:  "#" + id,
-									Content: []parser.Inline{{Kind: parser.InlineText, Text: "[" + label + "]"}},
-								},
-							})
-							pos = pos + 2 + closeIdx + 1
-							continue
-						}
+					if id, ok := opts.footnotes[label]; ok {
+						flushText()
+						nodes = append(nodes, inlineNode{
+							kind: nodeInline,
+							inline: parser.Inline{
+								Kind:    parser.InlineLink,
+								Target:  "#" + id,
+								Content: []parser.Inline{{Kind: parser.InlineText, Text: "[" + label + "]"}},
+							},
+						})
+						pos = pos + 2 + closeIdx + 1
+						continue
 					}
 				}
 			}
@@ -512,6 +510,29 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 		}
 	}
 	return resolveEmphasis(nodes)
+}
+
+func findFootnoteClose(s string) (int, bool) {
+	for i := 0; i < len(s); {
+		switch s[i] {
+		case '\\':
+			if i+1 < len(s) && (s[i+1] == ']' || s[i+1] == '[' || s[i+1] == '\\') {
+				i += 2
+				continue
+			}
+			i++
+		case ']':
+			if i == 0 {
+				return 0, false
+			}
+			return i, true
+		case '[', '\n':
+			return 0, false
+		default:
+			i++
+		}
+	}
+	return 0, false
 }
 
 func findCodeClose(src string, start, ticks int) (int, bool) {

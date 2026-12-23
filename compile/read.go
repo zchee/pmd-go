@@ -1,6 +1,7 @@
 package compile
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -55,7 +56,7 @@ func readMarkdown(source string) markdownDoc {
 	blocks := res.blocks
 	notes := res.notes
 
-	// In Markdown mode, convert unclosed fences (noted), HTML blocks, GFM alerts,
+	// In Markdown mode, convert unclosed fences (noted), HTML blocks,
 	// and check uneven table rows.
 	blocks = postProcessMarkdownBlocks(blocks, res.footnotes, res.defs, &notes)
 
@@ -75,7 +76,7 @@ func readMarkdown(source string) markdownDoc {
 	}
 
 	slices.SortStableFunc(notes, func(a, b Note) int {
-		return a.Line - b.Line
+		return cmp.Compare(a.Line, b.Line)
 	})
 
 	return markdownDoc{
@@ -129,22 +130,7 @@ func postProcessMarkdownBlocks(blocks []parser.Block, footnotes map[string]strin
 			out = append(out, blk)
 
 		case parser.BlockQuote:
-			children := postProcessMarkdownBlocks(blk.Children, footnotes, defs, notes)
-			if cls, ok := extractGFMAlert(children); ok {
-				var attrs parser.Attrs
-				if cls != "" {
-					attrs.Classes = []string{cls}
-				}
-				out = append(out, parser.Block{
-					Line:     blk.Line,
-					Kind:     parser.BlockDirective,
-					Name:     "note",
-					Attrs:    attrs,
-					Children: children,
-				})
-				continue
-			}
-			blk.Children = children
+			blk.Children = postProcessMarkdownBlocks(blk.Children, footnotes, defs, notes)
 			out = append(out, blk)
 
 		case parser.BlockDirective:
@@ -219,16 +205,7 @@ func postProcessMarkdownInlines(inlines []parser.Inline, line int, notes *[]Note
 	return out
 }
 
-func extractGFMAlert(children []parser.Block) (string, bool) {
-	if len(children) == 0 || children[0].Kind != parser.BlockParagraph {
-		return "", false
-	}
-	p := &children[0]
-	if len(p.Content) == 0 || p.Content[0].Kind != parser.InlineText {
-		return "", false
-	}
-	text := p.Content[0].Text
-	var alert, cls string
+func matchGFMAlert(firstLine string, hasNL bool) (string, bool) {
 	for _, pair := range []struct{ marker, cls string }{
 		{"[!NOTE]", ""},
 		{"[!TIP]", "tip"},
@@ -236,27 +213,13 @@ func extractGFMAlert(children []parser.Block) (string, bool) {
 		{"[!WARNING]", "warning"},
 		{"[!CAUTION]", "caution"},
 	} {
-		if len(text) >= len(pair.marker) && strings.EqualFold(text[:len(pair.marker)], pair.marker) {
-			alert = pair.marker
-			cls = pair.cls
-			break
+		if len(firstLine) >= len(pair.marker) && strings.EqualFold(firstLine[:len(pair.marker)], pair.marker) {
+			rest := strings.TrimLeft(firstLine[len(pair.marker):], " \t")
+			if rest == "" || (hasNL && rest == `\`) {
+				return pair.cls, true
+			}
+			return "", false
 		}
-	}
-	if alert == "" {
-		return "", false
-	}
-	rest := strings.TrimLeft(text[len(alert):], " \t")
-	if rest == "" {
-		if len(p.Content) == 1 {
-			// Alert with no body text: keep empty paragraph or leave blank.
-			p.Content = nil
-			return cls, true
-		}
-		if p.Content[1].Kind == parser.InlineSoftBreak || p.Content[1].Kind == parser.InlineHardBreak {
-			p.Content = p.Content[2:]
-			return cls, true
-		}
-		return "", false
 	}
 	return "", false
 }
@@ -307,11 +270,12 @@ func (c *cursor) advanceSpaces(maxCols int) int {
 			break
 		}
 		ch := c.line[c.offset]
-		if ch == ' ' {
+		switch ch {
+		case ' ':
 			c.offset++
 			c.col++
 			taken++
-		} else if ch == '\t' {
+		case '\t':
 			step := 4 - (c.col % 4)
 			if taken+step <= maxCols {
 				c.offset++
@@ -324,8 +288,8 @@ func (c *cursor) advanceSpaces(maxCols int) int {
 				taken += rem
 				c.partTab = true
 			}
-		} else {
-			break
+		default:
+			return taken
 		}
 	}
 	return taken
@@ -409,7 +373,6 @@ type openBlock struct {
 
 	// Heading
 	level uint8
-	attrs parser.Attrs
 
 	// Fenced code
 	fenceChar  byte
@@ -484,15 +447,33 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 		return stack[len(stack)-1]
 	}
 
+	stripLeadingDefs := func(b *openBlock) {
+		if b.hasBoxOnLine || len(b.lines) == 0 {
+			return
+		}
+		text := strings.Join(b.lines, "\n")
+		consumed := res.defs.leading(text, b.line)
+		if consumed == 0 {
+			return
+		}
+		b.line += strings.Count(text[:consumed], "\n")
+		rest := text[consumed:]
+		if strings.TrimSpace(rest) == "" {
+			b.lines = nil
+		} else {
+			b.lines = strings.Split(rest, "\n")
+		}
+	}
+
 	finalize := func(b *openBlock, endLine int) {
 		b.open = false
 		switch b.kind {
 		case bkParagraph:
-			text := strings.Join(b.lines, "\n")
-			consumed := res.defs.leading(text, b.line)
-			if consumed > 0 {
-				text = text[consumed:]
+			stripLeadingDefs(b)
+			if len(b.lines) == 0 {
+				return
 			}
+			text := strings.Join(b.lines, "\n")
 			if strings.TrimSpace(text) == "" {
 				b.lines = nil
 			} else {
@@ -739,8 +720,8 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 				break
 			}
 
-			// Footnote definition in Markdown mode: [^label]:
-			if mode.footnotes && matched == 1 && !(allMatched && container.kind == bkParagraph) {
+			// Footnote definition: [^label]:
+			if mode.footnotes && matched == 1 && (!allMatched || container.kind != bkParagraph) {
 				if label, after, ok := matchFootnoteDef(r); ok {
 					closeForOpener(curLine, false)
 					fb := &openBlock{
@@ -819,36 +800,38 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 			// Setext heading underline (only when matching paragraph is open at same level).
 			if allMatched && container.kind == bkParagraph && len(container.lines) > 0 {
 				if lvl, ok := matchSetextUnderline(r); ok {
-					text := strings.Join(container.lines, "\n")
-					consumed := res.defs.leading(text, container.line)
-					if consumed > 0 {
-						text = text[consumed:]
-					}
-					if strings.TrimSpace(text) != "" {
-						container.kind = bkHeading
-						container.level = lvl
-						container.rawHeading = text
-						container.lines = []string{strings.TrimRight(text, " \t")}
-						container.lastLine = curLine
-						closeUnmatched(matched-1, curLine)
-						goto nextLine
+					stripLeadingDefs(container)
+					if len(container.lines) > 0 {
+						text := strings.Join(container.lines, "\n")
+						if strings.TrimSpace(text) != "" {
+							container.kind = bkHeading
+							container.level = lvl
+							container.rawHeading = text
+							container.lines = []string{strings.TrimRight(text, " \t")}
+							container.lastLine = curLine
+							closeUnmatched(matched-1, curLine)
+							goto nextLine
+						}
 					}
 				}
 			}
 
-			// GFM pipe table delimiter row (ONLY when paragraph has 1 line — matches pulldown-cmark & pmd-parser!).
-			if mode.gfmTables && allMatched && container.kind == bkParagraph && len(container.lines) == 1 {
+			// GFM pipe table delimiter row (ONLY when paragraph has 1 line after stripping leading definitions).
+			if mode.gfmTables && allMatched && container.kind == bkParagraph && len(container.lines) >= 1 {
 				if align, delimBare, ok := parseDelimiterRow(r); ok {
-					pr := splitTableRow(container.lines[0])
-					if pr.hasPipe && len(pr.rawCells) == len(align) {
-						hdr := parseTableRow(container.line, container.lines[0], len(align))
-						container.kind = bkTable
-						container.tableAlign = align
-						container.tableHead = []parser.TableRow{hdr}
-						container.tableBare = delimBare
-						container.lines = nil
-						container.lastLine = curLine
-						goto nextLine
+					stripLeadingDefs(container)
+					if len(container.lines) == 1 {
+						pr := splitTableRow(container.lines[0])
+						if pr.hasPipe && len(pr.rawCells) == len(align) {
+							hdr := parseTableRow(container.line, container.lines[0], len(align))
+							container.kind = bkTable
+							container.tableAlign = align
+							container.tableHead = []parser.TableRow{hdr}
+							container.tableBare = delimBare
+							container.lines = nil
+							container.lastLine = curLine
+							goto nextLine
+						}
 					}
 				}
 			}
@@ -963,11 +946,12 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 								// In pulldown-cmark, text immediately after a task box starts a paragraph.
 								addChild(list, item, curLine)
 								p := &openBlock{
-									kind:     bkParagraph,
-									line:     curLine,
-									open:     true,
-									lines:    []string{cur.restTrimmed()},
-									lastLine: curLine,
+									kind:         bkParagraph,
+									line:         curLine,
+									open:         true,
+									lines:        []string{cur.restTrimmed()},
+									lastLine:     curLine,
+									hasBoxOnLine: true,
 								}
 								addChild(item, p, curLine)
 								goto nextLine
@@ -1104,10 +1088,41 @@ func convertBlocks(nodes []*openBlock, defs *defStore, opts inlineOptions) []par
 			})
 
 		case bkQuote:
+			// Detect GFM alert marker from raw first line before backslash unescaping.
+			var alertCls string
+			var isAlert bool
+			if len(n.children) > 0 && n.children[0].kind == bkParagraph && len(n.children[0].lines) > 0 {
+				full := strings.Join(n.children[0].lines, "\n")
+				first, rest, hasNL := strings.Cut(full, "\n")
+				if cls, ok := matchGFMAlert(first, hasNL); ok {
+					isAlert = true
+					alertCls = cls
+					if hasNL {
+						n.children[0].lines = []string{strings.TrimLeft(rest, " \t")}
+					} else {
+						n.children[0].lines = nil
+					}
+				}
+			}
+			children := convertBlocks(n.children, defs, opts)
+			if isAlert {
+				var attrs parser.Attrs
+				if alertCls != "" {
+					attrs.Classes = []string{alertCls}
+				}
+				out = append(out, parser.Block{
+					Line:     n.line,
+					Kind:     parser.BlockDirective,
+					Name:     "note",
+					Attrs:    attrs,
+					Children: children,
+				})
+				continue
+			}
 			out = append(out, parser.Block{
 				Line:     n.line,
 				Kind:     parser.BlockQuote,
-				Children: convertBlocks(n.children, defs, opts),
+				Children: children,
 			})
 
 		case bkFootnote:
@@ -1279,15 +1294,12 @@ func matchFootnoteDef(r string) (label, rest string, ok bool) {
 	if !strings.HasPrefix(r, "[^") {
 		return "", "", false
 	}
-	closeIdx := strings.Index(r[2:], "]:")
-	if closeIdx <= 0 {
+	afterOpen := r[2:]
+	closeIdx, found := findFootnoteClose(afterOpen)
+	if !found || closeIdx+1 >= len(afterOpen) || afterOpen[closeIdx+1] != ':' {
 		return "", "", false
 	}
-	label = r[2 : 2+closeIdx]
-	if strings.ContainsAny(label, "[\n") {
-		return "", "", false
-	}
-	return label, r[2+closeIdx+2:], true
+	return afterOpen[:closeIdx], afterOpen[closeIdx+2:], true
 }
 
 func matchATXHeading(r string) (level uint8, content, rawHead string, ok bool) {

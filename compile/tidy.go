@@ -246,7 +246,7 @@ func splitEmphApart(content []parser.Inline) []parser.Inline {
 		case !r.within.emph && r.within.strong:
 			wrapped = wrapEmph(wrapped, r.stretch, parser.InlineStrong)
 		default:
-			wrapped = wrapEmph(wrapped, r.stretch, func(c []parser.Inline) parser.Inline {
+			wrapped = wrapEmphWith(wrapped, r.stretch, func(c []parser.Inline) parser.Inline {
 				return parser.Inline{
 					Kind: parser.InlineEmph,
 					Content: []parser.Inline{
@@ -385,7 +385,21 @@ func cleanAddress(target string) (string, bool) {
 	return b.String(), true
 }
 
-func wrapEmph(out []parser.Inline, content []parser.Inline, kind any) []parser.Inline {
+func wrapEmph(out []parser.Inline, content []parser.Inline, kind parser.InlineKind) []parser.Inline {
+	return wrapEmphWith(out, content, func(c []parser.Inline) parser.Inline {
+		if kind == parser.InlineStrong && len(c) == 1 && c[0].Kind == parser.InlineEmph {
+			return parser.Inline{
+				Kind: parser.InlineEmph,
+				Content: []parser.Inline{
+					{Kind: parser.InlineStrong, Content: c[0].Content},
+				},
+			}
+		}
+		return parser.Inline{Kind: kind, Content: c}
+	})
+}
+
+func wrapEmphWith(out []parser.Inline, content []parser.Inline, build func([]parser.Inline) parser.Inline) []parser.Inline {
 	isBreak := func(in parser.Inline) bool {
 		return in.Kind == parser.InlineSoftBreak || in.Kind == parser.InlineHardBreak
 	}
@@ -442,21 +456,7 @@ func wrapEmph(out []parser.Inline, content []parser.Inline, kind any) []parser.I
 		out = pushInline(out, in)
 	}
 	if len(content) > 0 {
-		switch k := kind.(type) {
-		case parser.InlineKind:
-			if k == parser.InlineStrong && len(content) == 1 && content[0].Kind == parser.InlineEmph {
-				out = pushInline(out, parser.Inline{
-					Kind: parser.InlineEmph,
-					Content: []parser.Inline{
-						{Kind: parser.InlineStrong, Content: content[0].Content},
-					},
-				})
-			} else {
-				out = pushInline(out, parser.Inline{Kind: k, Content: content})
-			}
-		case func([]parser.Inline) parser.Inline:
-			out = pushInline(out, k(content))
-		}
+		out = pushInline(out, build(content))
 	}
 	for i := len(after) - 1; i >= 0; i-- {
 		out = pushInline(out, after[i])

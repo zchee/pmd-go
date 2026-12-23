@@ -111,8 +111,21 @@ func stripBracketList(value string) (string, bool) {
 	return "", false
 }
 
+func toASCIILower(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := range len(s) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func addMetaEntry(entries *[]parser.Entry, key, value string, line int, notes *[]Note) {
-	k := strings.ReplaceAll(strings.ToLower(key), "_", "-")
+	k := strings.ReplaceAll(toASCIILower(key), "_", "-")
 	switch k {
 	case "authors":
 		k = "author"
@@ -215,13 +228,12 @@ func metaHolds(key, value string) bool {
 	if value == "" || strings.ContainsAny(value, "\n\r") {
 		return false
 	}
-	switch key {
-	case "date":
-		return parser.IsDate(value)
-	case "lang":
-		return parser.IsLanguageTag(value)
+	file := "%PMD-0.1\n%PMD:meta\n" + key + ": " + value + "\n%PMD:body\n%PMD:end\n"
+	doc, err := parser.Parse(file)
+	if err != nil {
+		return false
 	}
-	return true
+	return len(parser.Check(doc)) == 0
 }
 
 func isMetaKey(key string) bool {
@@ -230,7 +242,7 @@ func isMetaKey(key string) bool {
 	}
 	for i := range len(key) {
 		b := key[i]
-		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
+		if (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '-' {
 			return false
 		}
 	}
