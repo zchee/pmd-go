@@ -178,6 +178,16 @@ func makeMinimalFvar() []byte {
 func TestLoadFontValidation(t *testing.T) {
 	validTTF := mustReadFont(t, "serif-regular.ttf")
 	varTTF := patchSFNT(t, validTTF, [4]byte{'f', 'v', 'a', 'r'}, makeMinimalFvar(), [4]byte{})
+	badFvarTTF := patchSFNT(t, validTTF, [4]byte{'f', 'v', 'a', 'r'}, []byte{0, 1}, [4]byte{})
+	gvarTTF := patchSFNT(t, validTTF, [4]byte{'g', 'v', 'a', 'r'}, []byte{0, 1, 0, 0}, [4]byte{})
+	cff2TTF := patchSFNT(t, validTTF, [4]byte{'C', 'F', 'F', '2'}, []byte{2, 0, 5, 0}, [4]byte{})
+	colrTTF := patchSFNT(t, validTTF, [4]byte{'C', 'O', 'L', 'R'}, []byte{0, 0, 0, 0}, [4]byte{})
+	cpalTTF := patchSFNT(t, validTTF, [4]byte{'C', 'P', 'A', 'L'}, []byte{0, 0, 0, 0}, [4]byte{})
+	cbdtTTF := patchSFNT(t, validTTF, [4]byte{'C', 'B', 'D', 'T'}, []byte{0, 3, 0, 0}, [4]byte{})
+	cblcTTF := patchSFNT(t, validTTF, [4]byte{'C', 'B', 'L', 'C'}, []byte{0, 3, 0, 0}, [4]byte{})
+	sbixTTF := patchSFNT(t, validTTF, [4]byte{'s', 'b', 'i', 'x'}, []byte{0, 1, 0, 0}, [4]byte{})
+	svgTTF := patchSFNT(t, validTTF, [4]byte{'S', 'V', 'G', ' '}, []byte{0, 0, 0, 0}, [4]byte{})
+	noOutlinesTTF := patchSFNT(t, validTTF, [4]byte{}, nil, [4]byte{'g', 'l', 'y', 'f'})
 	noHheaTTF := patchSFNT(t, validTTF, [4]byte{}, nil, [4]byte{'h', 'h', 'e', 'a'})
 
 	tests := []struct {
@@ -203,7 +213,35 @@ func TestLoadFontValidation(t *testing.T) {
 		},
 		{
 			name:     "font collection rejected",
-			assets:   []parser.Asset{fontAsset("f1", "font/ttf", []byte("ttcf\x00\x01\x00\x00"))},
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", []byte("ttcf\x00\x01\x00\x00\x00\x00\x00\x00"))},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is not a font this version can read",
+		},
+		{
+			name:     "woff rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", []byte("wOFF\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is not a font this version can read",
+		},
+		{
+			name:     "woff2 rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/otf", []byte("wOF2\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is not a font this version can read",
+		},
+		{
+			name:     "typ1 rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/otf", []byte("typ1\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"))},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is not a font this version can read",
+		},
+		{
+			name:     "short sfnt rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", []byte("\x00\x01\x00\x00short"))},
 			reqID:    "f1",
 			wantCode: "bad-font",
 			wantMsg:  "asset `f1` is not a font this version can read",
@@ -221,6 +259,76 @@ func TestLoadFontValidation(t *testing.T) {
 			reqID:    "f1",
 			wantCode: "bad-font",
 			wantMsg:  "asset `f1` is a variable font; embed one fixed style",
+		},
+		{
+			name:     "malformed fvar table still rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", badFvarTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a variable font; embed one fixed style",
+		},
+		{
+			name:     "gvar font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", gvarTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a variable font; embed one fixed style",
+		},
+		{
+			name:     "CFF2 font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/otf", cff2TTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a variable font; embed one fixed style",
+		},
+		{
+			name:     "COLR font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", colrTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "CPAL font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", cpalTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "CBDT font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", cbdtTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "CBLC font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", cblcTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "sbix font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", sbixTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "SVG font rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", svgTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is a colour or bitmap font, which this version does not support",
+		},
+		{
+			name:     "missing outline table rejected",
+			assets:   []parser.Asset{fontAsset("f1", "font/ttf", noOutlinesTTF)},
+			reqID:    "f1",
+			wantCode: "bad-font",
+			wantMsg:  "asset `f1` is not a font this version can read",
 		},
 		{
 			name:     "missing hhea rejected",
@@ -272,6 +380,12 @@ func TestCandidatesAndForChar(t *testing.T) {
 	cands := fonts.Candidates([]string{"Missing", "Mono", "Serif"}, 400, false)
 	if !slices.Equal(cands, []int{1, 0}) {
 		t.Fatalf("Candidates = %v, want [1 0]", cands)
+	}
+	if got, ok := fonts.Primary([]string{"Missing", "Mono", "Serif"}, 400, false); !ok || got != 1 {
+		t.Fatalf("Primary = (%d, %v), want (1, true)", got, ok)
+	}
+	if got, ok := fonts.Primary([]string{"Missing"}, 400, false); ok || got != -1 {
+		t.Fatalf("Primary(missing) = (%d, %v), want (-1, false)", got, ok)
 	}
 
 	idx, perr := fonts.ForChar(cands, []string{"Mono", "Serif"}, 400, false, 'A')
@@ -379,5 +493,98 @@ func TestPageSVG(t *testing.T) {
 		if strings.Contains(svg, unwanted) {
 			t.Errorf("PageSVG should omit non-visual item %q", unwanted)
 		}
+	}
+}
+
+func TestPageSVGEdgeCases(t *testing.T) {
+	doc := &parser.Document{
+		Assets: []parser.Asset{
+			fontAsset("serif", "font/ttf", mustReadFont(t, "serif-regular.ttf")),
+		},
+	}
+	fonts, err := LoadFontsFromAssets(doc, []string{"serif"}, 1)
+	if err != nil {
+		t.Fatalf("LoadFontsFromAssets: %v", err)
+	}
+	gidA, ok := fonts.Faces[0].Font.NominalGlyph('A')
+	if !ok {
+		t.Fatal("serif font missing glyph 'A'")
+	}
+
+	// UnitsPerEm == 0 must skip drawing without panic or Inf/NaN.
+	zeroFonts := &Fonts{
+		Faces: []Face{{
+			Asset:      "zero",
+			Font:       fonts.Faces[0].Font,
+			UnitsPerEm: 0,
+		}},
+	}
+	resZero := &Result{
+		Page:  Page{Width: 100000, Height: 100000},
+		Fonts: zeroFonts,
+		Pages: [][]Item{{
+			{
+				Kind: ItemText,
+				Run: TextRun{
+					X:        10000,
+					Baseline: 20000,
+					Face:     0,
+					Size:     12000,
+					Glyphs:   []Glyph{{ID: uint32(gidA)}},
+				},
+			},
+		}},
+	}
+	svgZero := resZero.PageSVG(0)
+	if strings.Contains(svgZero, "Inf") || strings.Contains(svgZero, "NaN") || strings.Contains(svgZero, "<use ") {
+		t.Fatalf("unexpected output for UnitsPerEm == 0:\n%s", svgZero)
+	}
+
+	// Negative size must format scale without double minus; zero size without -0;
+	// image MediaType must be XML-escaped.
+	resEdge := &Result{
+		Page:  Page{Width: 100000, Height: 100000},
+		Fonts: fonts,
+		Images: []Image{{
+			ID:        "img",
+			MediaType: `image/svg+xml" onload="x&<y'>`,
+			Bytes:     []byte{1, 2, 3},
+		}},
+		Pages: [][]Item{{
+			{
+				Kind: ItemText,
+				Run: TextRun{
+					X:        10000,
+					Baseline: 20000,
+					Face:     0,
+					Size:     -1000,
+					Glyphs:   []Glyph{{ID: uint32(gidA)}},
+				},
+			},
+			{
+				Kind: ItemText,
+				Run: TextRun{
+					X:        10000,
+					Baseline: 40000,
+					Face:     0,
+					Size:     0,
+					Glyphs:   []Glyph{{ID: uint32(gidA)}},
+				},
+			},
+			{Kind: ItemImage, X: 0, Y: 0, Width: 10000, Height: 10000, Image: 0},
+		}},
+	}
+	svgEdge := resEdge.PageSVG(0)
+	if strings.Contains(svgEdge, "--") {
+		t.Fatalf("negative scale produced double minus:\n%s", svgEdge)
+	}
+	if strings.Contains(svgEdge, "scale(0 -0)") {
+		t.Fatalf("zero scale produced -0:\n%s", svgEdge)
+	}
+	if strings.Contains(svgEdge, `onload="x`) {
+		t.Fatalf("MediaType was not XML-escaped:\n%s", svgEdge)
+	}
+	if !strings.Contains(svgEdge, `data:image/svg+xml&#34; onload=&#34;x&amp;&lt;y&#39;&gt;;base64,`) {
+		t.Fatalf("expected XML-escaped MediaType:\n%s", svgEdge)
 	}
 }

@@ -268,6 +268,7 @@ type flow struct {
 	pinned   []int
 	quotes   []note
 	line     int
+	hasLang  bool
 }
 
 type labelStart struct {
@@ -740,7 +741,7 @@ func (f *flow) text(line int, st *style.Style, a area, inlines []parser.Inline, 
 	if err != nil {
 		return withLine(line, err)
 	}
-	block, err := pr.layout(st, a.x, a.width, f.fonts)
+	block, err := pr.layout(st, a.x, a.width, f.fonts, f.hasLang)
 	if err != nil {
 		return withLine(line, err)
 	}
@@ -894,6 +895,7 @@ func (f *flow) inlines(inlines []parser.Inline, spanIdx int, b *paraBuilder, ava
 		var outerLang *string
 		if tag, ok := attrs.Get("lang"); ok && parser.IsLanguageTag(tag) {
 			hasOuterLang = true
+			f.hasLang = true
 			t := tag
 			outerLang = b.setLang(&t)
 		}
@@ -1483,7 +1485,7 @@ func (f *flow) grid(line int, st *style.Style, a area, headerRows int, grid []gr
 				before, after := edges(&tc.style)
 				top := borderWidth(tc.style.Border.Top) + tc.style.Padding.Top
 				bottom := tc.style.Padding.Bottom + borderWidth(tc.style.Border.Bottom)
-				block, err := tc.text.layout(&tc.style, start+before, width-before-after, f.fonts)
+				block, err := tc.text.layout(&tc.style, start+before, width-before-after, f.fonts, f.hasLang)
 				if err != nil {
 					return withLine(gr.source.Line, err)
 				}

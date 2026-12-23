@@ -3,6 +3,7 @@ package layout
 import (
 	"cmp"
 	"encoding/base64"
+	"encoding/xml"
 	"fmt"
 	"slices"
 	"strconv"
@@ -36,6 +37,9 @@ func (r *Result) PageSVG(index int) string {
 			continue
 		}
 		run := &items[i].Run
+		if r.Fonts.Faces[run.Face].UnitsPerEm == 0 {
+			continue
+		}
 		if faces[run.Face] == nil {
 			faces[run.Face] = font.NewFace(r.Fonts.Faces[run.Face].Font)
 		}
@@ -77,24 +81,35 @@ func (r *Result) PageSVG(index int) string {
 			)
 		case ItemText:
 			run := &it.Run
-			scale := float64(run.Size) / 1000.0 / float64(r.Fonts.Faces[run.Face].UnitsPerEm)
+			upem := r.Fonts.Faces[run.Face].UnitsPerEm
+			if upem == 0 {
+				continue
+			}
+			scale := float64(run.Size) / 1000.0 / float64(upem)
+			negScale := -scale
+			if scale == 0 {
+				negScale = 0
+			}
 			scaleStr := strconv.FormatFloat(scale, 'f', -1, 64)
+			negScaleStr := strconv.FormatFloat(negScale, 'f', -1, 64)
 			fmt.Fprintf(&out, "<g fill=\"#%s\">", hexColor(run.Color))
 			for _, g := range run.Glyphs {
 				fmt.Fprintf(&out,
-					"<use href=\"#f%dg%d\" transform=\"translate(%s %s) scale(%s -%s)\"/>",
+					"<use href=\"#f%dg%d\" transform=\"translate(%s %s) scale(%s %s)\"/>",
 					run.Face, g.ID,
 					pt(run.X+g.X), pt(run.Baseline-g.Y),
-					scaleStr, scaleStr,
+					scaleStr, negScaleStr,
 				)
 			}
 			out.WriteString("</g>\n")
 		case ItemImage:
 			img := &r.Images[it.Image]
+			var mediaType strings.Builder
+			_ = xml.EscapeText(&mediaType, []byte(img.MediaType))
 			fmt.Fprintf(&out,
 				"<image x=\"%s\" y=\"%s\" width=\"%s\" height=\"%s\" preserveAspectRatio=\"none\" href=\"data:%s;base64,%s\"/>\n",
 				pt(it.X), pt(it.Y), pt(it.Width), pt(it.Height),
-				img.MediaType, base64.StdEncoding.EncodeToString(img.Bytes),
+				mediaType.String(), base64.StdEncoding.EncodeToString(img.Bytes),
 			)
 		case ItemAnchor, ItemField, ItemComment, ItemHeading, ItemLink, ItemPart, ItemLang:
 		}

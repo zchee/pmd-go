@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/zchee/pmd-go/parser"
+	"github.com/zchee/pmd-go/style"
 )
 
 func samplePMD(t *testing.T, name string) string {
@@ -133,24 +135,6 @@ func allRects(r *Result) []rectTuple {
 		for _, it := range pg {
 			if it.Kind == ItemRect {
 				out = append(out, rectTuple{it.X, it.Y, it.Width, it.Height, it.Color})
-			}
-		}
-	}
-	return out
-}
-
-type anchorTuple struct {
-	page int
-	x, y Units
-	id   string
-}
-
-func allAnchors(r *Result) []anchorTuple {
-	var out []anchorTuple
-	for p, pg := range r.Pages {
-		for _, it := range pg {
-			if it.Kind == ItemAnchor {
-				out = append(out, anchorTuple{p, it.X, it.Y, it.ID})
 			}
 		}
 	}
@@ -939,6 +923,176 @@ func TestStaleLayoutConfirmAndRecordFormat(t *testing.T) {
 	codeRec := lay(t, "office `office`", "").Record()
 	if !strings.Contains(codeRec, " liga=0 clig=0 calt=0") {
 		t.Fatalf("missing code features in record:\n%s", codeRec)
+	}
+}
+
+func TestBalancedColumnsNegativeMarginTerminates(t *testing.T) {
+	// A cutForbidden cluster whose final reach is pulled back by a negative
+	// margin must still advance using its peak overshoot (or bail out) instead
+	// of looping forever.
+	rows := []row{
+		{height: 100, cut: cutAllowed, hasColumns: true, columns: 0},
+		{margin: 10, height: 120, cut: cutAllowed, hasColumns: true, columns: 0},
+		{margin: -180, height: 20, cut: cutForbidden, hasColumns: true, columns: 0},
+		{height: 100, cut: cutAllowed, hasColumns: true, columns: 0},
+	}
+	sets := []columnsInfo{{count: 2, step: 1000, balance: true, start: 0, end: len(rows)}}
+
+	col := fillColumn(rows, sets, 0, len(rows), 100)
+	if !col.hasMore || col.more <= 100 {
+		t.Fatalf("fillColumn peak more = %d (hasMore=%v), want > 100", col.more, col.hasMore)
+	}
+
+	// Ensure balancedColumns terminates cleanly.
+	_, _ = balancedColumns(rows, sets, 0, len(rows), 2, 1000)
+
+	// Same scenario end-to-end with negative margin-top across break-after: avoid.
+	body := "::: cols\n" +
+		"one\n\n" +
+		"## Keep\n\n" +
+		"two\n\n" +
+		"three\n\n" +
+		"four\n" +
+		":::"
+	css := "p, h2 { margin: 0; line-height: 20pt; }\n" +
+		"h2 { break-after: avoid; }\n" +
+		"cols { column-count: 2; column-gap: 10pt; }\n" +
+		"cols p { margin-top: -15pt; }"
+	r := lay(t, body, css)
+	if len(r.Pages) == 0 {
+		t.Fatal("expected at least one page")
+	}
+}
+
+func TestColumnGapOverflow(t *testing.T) {
+	gap := Units(math.MaxInt64/2 + 100)
+	st := style.Style{
+		ColumnCount: 3,
+		ColumnGap:   &gap,
+	}
+	var gotWidth Units
+	var fl flow
+	err := fl.boxed(1, &st, area{x: 0, width: 500_000}, func(inner area) error {
+		gotWidth = inner.width
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("boxed returned unexpected error: %v", err)
+	}
+	if gotWidth != 0 {
+		t.Fatalf("column width on overflow = %d, want 0", gotWidth)
+	}
+}
+
+func TestTableDirectionRTL(t *testing.T) {
+	tbl := "| A | B |\n|:--|:--|\n| one | two |"
+
+	if got := codeOf(t, tbl, "td { direction: rtl; }"); got != "not-implemented" {
+		t.Fatalf("td direction: rtl = %q, want not-implemented", got)
+	}
+	if got := codeOf(t, tbl, "th { direction: rtl; }"); got != "not-implemented" {
+		t.Fatalf("th direction: rtl = %q, want not-implemented", got)
+	}
+	if got := codeOf(t, tbl, "tr { direction: rtl; } td { direction: rtl; }"); got != "not-implemented" {
+		t.Fatalf("tr+td direction: rtl = %q, want not-implemented", got)
+	}
+	if got := codeOf(t, "::: table\n| A |\n|--|\n| one | {.rtl}\n:::", "tr.rtl td { direction: rtl; }"); got != "not-implemented" {
+		t.Fatalf("tr.rtl td direction: rtl = %q, want not-implemented", got)
+	}
+
+	// tr { direction: rtl } alone must be ignored while cell styles still apply.
+	plainRes := lay(t, tbl, "")
+	res := lay(t, tbl, "tr { direction: rtl; } td { font-weight: 700; }")
+	if len(res.Pages) != 1 {
+		t.Fatalf("expected 1 page, got %d", len(res.Pages))
+	}
+	if findRun(t, res, "one").Face == findRun(t, plainRes, "one").Face {
+		t.Fatal("expected td font-weight: 700 to apply even with tr { direction: rtl }")
+	}
+}
+
+func TestConfirmNilAndPaintMismatchedPageSizes(t *testing.T) {
+	src := testDocument(t, "one\n\n:: page-break\n\ntwo", "")
+	laid, err := tryLayout(t, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = laid.Confirm(nil)
+	pe, ok := err.(*parser.Error)
+	if !ok || pe.Code != "no-layout" || pe.Line != 1 {
+		t.Fatalf("Confirm(nil) = %v, want no-layout at line 1", err)
+	}
+
+	record := laid.Record()
+	lines := strings.Split(record, "\n")
+	changed := false
+	pageSeen := 0
+	for i, line := range lines {
+		if strings.HasPrefix(line, "page ") {
+			pageSeen++
+			if pageSeen == 2 {
+				lines[i] = "page 500000 700000 2"
+				changed = true
+				break
+			}
+		}
+	}
+	if !changed {
+		t.Fatalf("expected 2 pages in recorded layout:\n%s", record)
+	}
+	withRec, err := parser.WithLayout(src, new(strings.Join(lines, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := parser.Parse(withRec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Paint(doc); err == nil || err.(*parser.Error).Code != "bad-layout" {
+		t.Fatalf("Paint mismatched page sizes = %v, want bad-layout", err)
+	}
+}
+
+func TestMultiColumnRepeatedTableHeaderPartNone(t *testing.T) {
+	var body strings.Builder
+	body.WriteString("::: cols\n| ColHead |\n|--|\n")
+	for i := range 60 {
+		fmt.Fprintf(&body, "| r%d |\n", i)
+	}
+	body.WriteString(":::")
+	l := lay(t, body.String(), columnsCSS+"\ntd, th { padding: 2pt; }")
+	if len(l.Pages) == 0 {
+		t.Fatal("expected pages")
+	}
+
+	// Find repeated ColHead items on page 1 (first in col 1, second in col 2).
+	var headIndices []int
+	var lastPart Part
+	var headParts []Part
+	for i, it := range l.Pages[0] {
+		switch it.Kind {
+		case ItemPart:
+			lastPart = it.Part
+		case ItemText:
+			if it.Run.Text == "ColHead" {
+				headIndices = append(headIndices, i)
+				headParts = append(headParts, lastPart)
+			}
+		}
+	}
+	if len(headIndices) != 2 {
+		t.Fatalf("expected 2 ColHead occurrences on page 1, got %d", len(headIndices))
+	}
+	if headParts[0].Kind != PartCell {
+		t.Fatalf("column 1 ColHead part = %+v, want PartCell", headParts[0])
+	}
+	if headParts[1].Kind != PartNone {
+		t.Fatalf("column 2 repeated ColHead part = %+v, want PartNone", headParts[1])
+	}
+	// Verify canonical record emits "block 0" before column 2's repeated header.
+	rec := l.Record()
+	if !strings.Contains(rec, "block 0\n") {
+		t.Fatalf("expected block 0 before repeated header in column 2:\n%s", rec)
 	}
 }
 

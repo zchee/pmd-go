@@ -45,10 +45,10 @@ func TestScaleUnitsHalfUp(t *testing.T) {
 	}{
 		{0, 10_500, 1000, 0},
 		{500, 1000, 1000, 500},
-		{1, 1, 2, 1},     // +0.5 -> +1
-		{-1, 1, 2, 0},    // -0.5 -> 0 (Euclidean half-up)
-		{3, 1, 2, 2},     // +1.5 -> +2
-		{-3, 1, 2, -1},   // -1.5 -> -1
+		{1, 1, 2, 1},   // +0.5 -> +1
+		{-1, 1, 2, 0},  // -0.5 -> 0 (Euclidean half-up)
+		{3, 1, 2, 2},   // +1.5 -> +2
+		{-3, 1, 2, -1}, // -1.5 -> -1
 		{-120, 10_500, 1000, -1260},
 		{1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000},
 	}
@@ -188,6 +188,45 @@ func TestShaperClustersLigatureAndFeatures(t *testing.T) {
 		t.Fatal("expected distinct cache entries for different features")
 	}
 
+	// Inline key (<= 4 features) vs fallback string key (> 4 features).
+	four := []parser.Feature{
+		{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 0},
+		{Tag: [4]byte{'c', 'l', 'i', 'g'}, Value: 0},
+		{Tag: [4]byte{'c', 'a', 'l', 't'}, Value: 0},
+		{Tag: [4]byte{'k', 'e', 'r', 'n'}, Value: 1},
+	}
+	five := append(append([]parser.Feature(nil), four...), parser.Feature{Tag: [4]byte{'s', 'm', 'c', 'p'}, Value: 1})
+	fiveAlt := append(append([]parser.Feature(nil), four...), parser.Feature{Tag: [4]byte{'s', 'm', 'c', 'p'}, Value: 0})
+	sh4a, err := s.shape(fonts, 0, four, "fi")
+	if err != nil {
+		t.Fatalf("shape(4 features): %v", err)
+	}
+	sh4b, err := s.shape(fonts, 0, four, "fi")
+	if err != nil {
+		t.Fatalf("shape(4 features) cached: %v", err)
+	}
+	if sh4a != sh4b {
+		t.Fatal("expected cache hit for 4-feature inline key")
+	}
+	if allocs := testing.AllocsPerRun(10, func() {
+		if _, err := s.shape(fonts, 0, four, "fi"); err != nil {
+			t.Fatal(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 allocs on 4-feature cache hit, got %v", allocs)
+	}
+	sh5a, err := s.shape(fonts, 0, five, "fi")
+	if err != nil {
+		t.Fatalf("shape(5 features): %v", err)
+	}
+	sh5b, err := s.shape(fonts, 0, fiveAlt, "fi")
+	if err != nil {
+		t.Fatalf("shape(5 features alt): %v", err)
+	}
+	if sh5a == sh4a || sh5a == sh5b {
+		t.Fatal("expected distinct cache entries for 5-feature fallback keys")
+	}
+
 	// word() checks script and scales glyphs.
 	glyphs, err := s.word(fonts, TextRun{
 		Face: 0,
@@ -245,6 +284,7 @@ func TestImageLoaderFormatsPlacementAndErrors(t *testing.T) {
 		0xff, 0xff, 0xc2, 0, 11, 8,
 		0, 0x60, // height = 96px -> 72000 units
 		1, 0x40, // width = 320px -> 240000 units
+		1, 1, 0x11, 0,
 	}
 	svgData := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"></svg>`)
 	zeroPNG := []byte{

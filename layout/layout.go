@@ -132,7 +132,7 @@ func settleParts(items []Item) []Item {
 	again := false
 	var hasLang, hasSaid bool
 	var lang, said string
-	settled := make([]Item, 0, len(items))
+	settled := items[:0]
 	for _, it := range items {
 		switch it.Kind {
 		case ItemPart:
@@ -157,6 +157,7 @@ func settleParts(items []Item) []Item {
 		}
 		settled = append(settled, it)
 	}
+	clear(items[len(settled):])
 	return settled
 }
 
@@ -209,7 +210,24 @@ func layOutOnce(doc *parser.Document, sheet *style.Stylesheet, fonts *Fonts, sh 
 			return nil
 		}
 
-		var items []Item
+		capItems := 1
+		for _, d := range decos {
+			if d.start < s.end && d.end > s.start {
+				capItems += 5
+			}
+		}
+		for _, st := range s.strips {
+			if r0 := &rows[st.start]; r0.hasRepeat {
+				capItems++
+				for i := r0.repeatStart; i < r0.repeatEnd; i++ {
+					capItems += len(rows[i].items)
+				}
+			}
+			for i := st.start; i < st.end; i++ {
+				capItems += len(rows[i].items)
+			}
+		}
+		items := make([]Item, 0, capItems)
 		for _, d := range decos {
 			if d.start >= s.end || d.end <= s.start {
 				continue

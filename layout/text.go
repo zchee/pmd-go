@@ -249,6 +249,7 @@ type para struct {
 	generated []byteRange
 	marks     []mark
 	links     []textLink
+	hasLang   bool
 }
 
 // paraBuilder builds a para while applying space collapsing rules.
@@ -287,6 +288,9 @@ func (b *paraBuilder) span(st style.Style, code bool, fonts *Fonts) int {
 	var linkCopy *int
 	if b.link != nil {
 		linkCopy = new(*b.link)
+	}
+	if b.lang != nil {
+		b.para.hasLang = true
 	}
 	b.para.spans = append(b.para.spans, textSpan{
 		style:      st,
@@ -511,13 +515,15 @@ func shapeUnit(p *para, fonts *Fonts, sh *shaper, spanIdx, face int, text string
 	}, nil
 }
 
-func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
+func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, []unit, *parser.Error) {
 	text := p.text
 	if text == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	softHyphenStr := string(softHyphen)
 	var out []segment
+	var unitArena []unit
+	var unitRanges []byteRange
 	start := 0
 	madeIdx := 0
 	for _, opp := range ucd16.LineBreaks(text) {
@@ -538,7 +544,7 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 		hasSoftHyphen := strings.HasSuffix(content, softHyphenStr)
 		content = strings.TrimSuffix(content, softHyphenStr)
 
-		var units []unit
+		unitStart := len(unitArena)
 		hasCurrent := false
 		var curSpan, curFace, curFrom int
 		var curScript ucd16.Script
@@ -554,7 +560,7 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 			if err != nil {
 				return err
 			}
-			units = append(units, u)
+			unitArena = append(unitArena, u)
 			return nil
 		}
 
@@ -563,9 +569,9 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 			if ch == objectChar {
 				if obj, ok := p.objectAt(start + at); ok {
 					if err := closeCurrent(at); err != nil {
-						return nil, err
+						return nil, nil, err
 					}
-					units = append(units, unit{
+					unitArena = append(unitArena, unit{
 						span:     spanIdx,
 						start:    start + at,
 						end:      start + at + utf8.RuneLen(ch),
@@ -577,12 +583,12 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 				}
 			}
 			if err := checkScript(ch); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			sp := &p.spans[spanIdx]
 			face, err := fonts.ForChar(sp.candidates, sp.style.FontFamily, sp.style.FontWeight, sp.style.Italic, ch)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			sc, hasSc := strongScript(ch)
 			same := hasCurrent && curSpan == spanIdx && curFace == face &&
@@ -594,7 +600,7 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 				}
 			} else {
 				if err := closeCurrent(at); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				hasCurrent = true
 				curSpan = spanIdx
@@ -605,8 +611,9 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 			}
 		}
 		if err := closeCurrent(len(content)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		unitEnd := len(unitArena)
 
 		spaceOffset := len(content)
 		if maxOff := len(whole) - 1; maxOff >= 0 {
@@ -633,32 +640,32 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 		if spaces > 0 {
 			su, err := measureIn(spaceSpan, strings.Repeat(" ", spaces))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			spaceWidth = su.width
 		}
 		var hyphen *unit
 		if hasSoftHyphen {
 			hSpan := spaceSpan
-			if len(units) > 0 {
-				hSpan = units[len(units)-1].span
+			if unitEnd > unitStart {
+				hSpan = unitArena[unitEnd-1].span
 			}
 			hu, err := measureIn(hSpan, "-")
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			hyphen = &hu
 		}
 
 		var width Units
-		for i := range units {
-			width += units[i].width
+		for i := unitStart; i < unitEnd; i++ {
+			width += unitArena[i].width
 		}
 		forced := lineEnd || opp.Kind == ucd16.BreakMandatory
+		unitRanges = append(unitRanges, byteRange{start: unitStart, end: unitEnd})
 		out = append(out, segment{
 			end:        end,
 			gapAt:      gapAt,
-			units:      units,
 			width:      width,
 			spaces:     spaces,
 			spaceWidth: spaceWidth,
@@ -668,7 +675,13 @@ func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, *parser.Error) {
 		})
 		start = end
 	}
-	return out, nil
+	unitArena = slices.Clip(unitArena)
+	for i, r := range unitRanges {
+		if r.end > r.start {
+			out[i].units = unitArena[r.start:r.end]
+		}
+	}
+	return out, unitArena, nil
 }
 
 type textLine struct {
@@ -767,14 +780,15 @@ func baseline(st *style.Style, fonts *Fonts) (Units, *parser.Error) {
 type prepared struct {
 	para     *para
 	segments []segment
+	units    []unit
 }
 
 func prepare(p *para, fonts *Fonts, sh *shaper) (*prepared, *parser.Error) {
-	segs, err := segments(p, fonts, sh)
+	segs, arena, err := segments(p, fonts, sh)
 	if err != nil {
 		return nil, err
 	}
-	return &prepared{para: p, segments: segs}, nil
+	return &prepared{para: p, segments: segs, units: arena}, nil
 }
 
 // minMax returns the narrowest unbreakable width and the maximum line width
@@ -808,7 +822,7 @@ func (pr *prepared) minMax(indent Units) (Units, Units) {
 }
 
 // layout breaks the prepared text into lines of width starting at x.
-func (pr *prepared) layout(st *style.Style, x, width Units, fonts *Fonts) (*textBlock, *parser.Error) {
+func (pr *prepared) layout(st *style.Style, x, width Units, fonts *Fonts, emitDefaultLang bool) (*textBlock, *parser.Error) {
 	block := &textBlock{}
 	makeAnchor := func(id string) Item {
 		return Item{Kind: ItemAnchor, X: x, Y: 0, ID: id}
@@ -878,7 +892,8 @@ func (pr *prepared) layout(st *style.Style, x, width Units, fonts *Fonts) (*text
 				}
 			}
 		}
-		marks = append(marks, pr.place(inner, line.hyphen, x+indent+offset, base+extra, hasStretch, share, rem, fonts)...)
+		emitLang := pr.para.hasLang || (emitDefaultLang && i == 0)
+		marks = append(marks, pr.place(inner, line.hyphen, x+indent+offset, base+extra, hasStretch, share, rem, fonts, emitLang)...)
 		block.lines = append(block.lines, lineBox{
 			height:   lineHeight + extra + extraBelow,
 			baseline: base + extra,
@@ -903,10 +918,10 @@ func (pr *prepared) width() Units {
 
 // placeAt places all segments on a single line starting at start.
 func (pr *prepared) placeAt(start, base Units, fonts *Fonts) []Item {
-	return pr.place(pr.segments, false, start, base, false, 0, 0, fonts)
+	return pr.place(pr.segments, false, start, base, false, 0, 0, fonts, true)
 }
 
-func (pr *prepared) place(segs []segment, hyphen bool, pen, base Units, hasStretch bool, share, rem Units, fonts *Fonts) []Item {
+func (pr *prepared) place(segs []segment, hyphen bool, pen, base Units, hasStretch bool, share, rem Units, fonts *Fonts, emitLang bool) []Item {
 	p := pr.para
 	softHyphenStr := string(softHyphen)
 	var items []Item
@@ -967,6 +982,9 @@ func (pr *prepared) place(segs []segment, hyphen bool, pen, base Units, hasStret
 	var hasStated bool
 	var statedLang *string
 	say := func(lang *string) {
+		if !emitLang {
+			return
+		}
 		if !hasStated || !sameLang(statedLang, lang) {
 			items = append(items, langItem(lang))
 			hasStated = true

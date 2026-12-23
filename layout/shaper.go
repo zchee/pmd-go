@@ -103,8 +103,12 @@ func (s *shaped) placed(size, unitsPerEm int64) []Glyph {
 	return out
 }
 
+const inlineFeatureLimit = 4
+
 type shapeKey struct {
 	face     int
+	nfeat    uint8
+	inline   [inlineFeatureLimit]parser.Feature
 	features string
 }
 
@@ -145,9 +149,14 @@ func (s *shaper) fontFor(f *font.Font) *harfbuzz.Font {
 	return hbFont
 }
 
-func featuresKey(features []parser.Feature) string {
-	if len(features) == 0 {
-		return ""
+func makeShapeKey(face int, features []parser.Feature) shapeKey {
+	if len(features) <= inlineFeatureLimit {
+		k := shapeKey{
+			face:  face,
+			nfeat: uint8(len(features)),
+		}
+		copy(k.inline[:], features)
+		return k
 	}
 	buf := make([]byte, len(features)*8)
 	for i, f := range features {
@@ -155,7 +164,11 @@ func featuresKey(features []parser.Feature) string {
 		copy(buf[off:off+4], f.Tag[:])
 		binary.LittleEndian.PutUint32(buf[off+4:off+8], f.Value)
 	}
-	return string(buf)
+	return shapeKey{
+		face:     face,
+		nfeat:    0xff,
+		features: string(buf),
+	}
 }
 
 func firstStrongScript(text string) (ucd16.Script, bool) {
@@ -188,10 +201,7 @@ func (s *shaper) shape(fonts *Fonts, face int, features []parser.Feature, text s
 		return nil, parser.NewError(0, "bad-font", fmt.Sprintf("font face index %d is out of range", face))
 	}
 
-	key := shapeKey{
-		face:     face,
-		features: featuresKey(features),
-	}
+	key := makeShapeKey(face, features)
 	if byText, ok := s.cache[key]; ok {
 		if cached, ok := byText[text]; ok {
 			return cached, nil
