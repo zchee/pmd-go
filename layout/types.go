@@ -2,7 +2,10 @@
 // standalone per-page SVG export for Portable Markdown documents.
 package layout
 
-import "github.com/zchee/pmd-go/parser"
+import (
+	"github.com/zchee/pmd-go/parser"
+	"github.com/zchee/pmd-go/style"
+)
 
 // Units measures distances in thousandths of a point.
 type Units = int64
@@ -11,14 +14,7 @@ type Units = int64
 const LayoutVersion = parser.LayoutVersion
 
 // Page holds page dimensions and margins in Units.
-type Page struct {
-	Width        Units
-	Height       Units
-	MarginTop    Units
-	MarginRight  Units
-	MarginBottom Units
-	MarginLeft   Units
-}
+type Page = style.Page
 
 // Glyph is one shaped glyph within a TextRun. X and Y are offsets from the
 // run's origin on the baseline, with Y pointing up.
@@ -145,4 +141,16 @@ type Result struct {
 	Warnings []*parser.Error
 	Fonts    *Fonts
 	Images   []Image
+}
+
+// Faces returns the embedded font asset IDs in face index order.
+func (r *Result) Faces() []string {
+	if r == nil || r.Fonts == nil {
+		return nil
+	}
+	faces := make([]string, len(r.Fonts.Faces))
+	for i := range r.Fonts.Faces {
+		faces[i] = r.Fonts.Faces[i].Asset
+	}
+	return faces
 }

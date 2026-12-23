@@ -240,6 +240,7 @@ type flow struct {
 	doc      *parser.Document
 	fonts    *Fonts
 	cascade  *style.Cascade
+	stack    []style.Element
 	shaper   *shaper
 	images   imageLoader
 	rows     []row
@@ -307,14 +308,29 @@ func newFlow(doc *parser.Document, fonts *Fonts, cascade *style.Cascade, sh *sha
 	}
 }
 
+func (f *flow) enter(elem style.Element) style.Style {
+	f.stack = append(f.stack, elem)
+	return f.cascade.Enter(elem)
+}
+
+func (f *flow) enterAligned(elem style.Element, align *style.TextAlign) style.Style {
+	f.stack = append(f.stack, elem)
+	return f.cascade.EnterAligned(elem, align)
+}
+
+func (f *flow) leave() {
+	f.stack = f.stack[:len(f.stack)-1]
+	f.cascade.Leave()
+}
+
 func (f *flow) body(a area) error {
-	st := f.cascade.Enter(plainElem("body"))
+	st := f.enter(plainElem("body"))
 	if err := f.boxed(1, &st, a, func(inner area) error {
 		return f.blocks(f.doc.Body, inner)
 	}); err != nil {
 		return err
 	}
-	f.cascade.Leave()
+	f.leave()
 	return nil
 }
 
@@ -560,7 +576,7 @@ func (f *flow) blocks(blocks []parser.Block, a area) error {
 			}
 		}
 
-		st := f.cascade.Enter(style.Element{
+		st := f.enter(style.Element{
 			Name:    name,
 			ID:      attrs.ID,
 			HasID:   attrs.HasID,
@@ -619,7 +635,7 @@ func (f *flow) blocks(blocks []parser.Block, a area) error {
 			}
 		}
 		f.hasSet, f.set = prevSetHas, prevSet
-		f.cascade.Leave()
+		f.leave()
 		if err := f.quotesFound(); err != nil {
 			return err
 		}
@@ -824,7 +840,7 @@ func (f *flow) inlines(inlines []parser.Inline, spanIdx int, b *paraBuilder, ava
 			content = inl.Content
 		}
 
-		st := f.cascade.Enter(style.Element{
+		st := f.enter(style.Element{
 			Name:    name,
 			ID:      attrs.ID,
 			HasID:   attrs.HasID,
@@ -903,7 +919,7 @@ func (f *flow) inlines(inlines []parser.Inline, spanIdx int, b *paraBuilder, ava
 		if hasOuterLang {
 			b.setLang(outerLang)
 		}
-		f.cascade.Leave()
+		f.leave()
 	}
 	return nil
 }
@@ -1035,7 +1051,7 @@ func (f *flow) list(line int, hasStart bool, start uint64, items [][]parser.Bloc
 		if len(children) > 0 {
 			itemLine = children[0].Line
 		}
-		st := f.cascade.Enter(plainElem("li"))
+		st := f.enter(plainElem("li"))
 		f.separate(hasPrev, prevBottom, &st)
 		first := len(f.rows)
 		childArea, prevSetHas, prevSet := f.spanning(&st, a, hasSpan, span)
@@ -1069,7 +1085,7 @@ func (f *flow) list(line int, hasStart bool, start uint64, items [][]parser.Bloc
 				return err
 			}
 		}
-		f.cascade.Leave()
+		f.leave()
 		hasPrev = true
 		prevBottom = optUnits(st.Margin.Bottom)
 	}
@@ -1146,7 +1162,7 @@ func (f *flow) taskBox(line int, st *style.Style, checked bool, rowIdx int, cont
 	return nil
 }
 
-func (f *flow) cell(line int, elem style.Element, align parser.Align, inlines []parser.Inline, hasNumber bool, number string, tableWidth Units) (*tableCell, error) {
+func (f *flow) cell(line int, elem style.Element, align parser.Align, inlines []parser.Inline, hasNumber bool, number string, tableWidth Units, trOverrodeDir bool, ltrRowStyle *style.Style) (*tableCell, error) {
 	var hint *style.TextAlign
 	switch align {
 	case parser.AlignLeft:
@@ -1159,7 +1175,18 @@ func (f *flow) cell(line int, elem style.Element, align parser.Align, inlines []
 		h := style.AlignEnd
 		hint = &h
 	}
-	st := f.cascade.EnterAligned(elem, hint)
+	st := f.enterAligned(elem, hint)
+	if st.Direction == style.DirectionRTL {
+		if !trOverrodeDir {
+			return nil, notImplemented(line, "right-to-left blocks")
+		}
+		// tr itself cannot override direction; only fail if the cell's own rules set rtl.
+		check := f.cascade.Resolve(f.stack[:len(f.stack)-1], elem, ltrRowStyle)
+		if check.Direction == style.DirectionRTL {
+			return nil, notImplemented(line, "right-to-left blocks")
+		}
+		st.Direction = ltrRowStyle.Direction
+	}
 	f.line = line
 	startEdge, endEdge := edges(&st)
 	b := newParaBuilder(false)
@@ -1181,7 +1208,7 @@ func (f *flow) cell(line int, elem style.Element, align parser.Align, inlines []
 	if err := f.markQuotes(p, showFormatted, number); err != nil {
 		return nil, withLine(line, err)
 	}
-	f.cascade.Leave()
+	f.leave()
 	pr, err := prepare(p, f.fonts, f.shaper)
 	if err != nil {
 		return nil, withLine(line, err)
@@ -1202,7 +1229,7 @@ func (f *flow) cell(line int, elem style.Element, align parser.Align, inlines []
 
 func (f *flow) caption(c *parser.Caption, a area) (style.Style, error) {
 	line := c.Line
-	st := f.cascade.Enter(plainElem("caption"))
+	st := f.enter(plainElem("caption"))
 	if err := f.takeNotes(line, true); err != nil {
 		return style.Style{}, err
 	}
@@ -1211,7 +1238,7 @@ func (f *flow) caption(c *parser.Caption, a area) (style.Style, error) {
 	}); err != nil {
 		return style.Style{}, err
 	}
-	f.cascade.Leave()
+	f.leave()
 	if err := f.quotesFound(); err != nil {
 		return style.Style{}, err
 	}
@@ -1263,12 +1290,14 @@ func (f *flow) table(line int, st *style.Style, a area, tbl *parser.Table) error
 			name = "td"
 			src = &tbl.Rows[idx-len(tbl.Head)]
 		}
-		rowStyle := f.cascade.Enter(style.Element{
+		rowStyle := f.enter(style.Element{
 			Name:    "tr",
 			ID:      src.Attrs.ID,
 			HasID:   src.Attrs.HasID,
 			Classes: src.Attrs.Classes,
 		})
+		trOverrodeDir := rowStyle.Direction != st.Direction
+		rowStyle.Direction = st.Direction
 		cells := make([]*tableCell, 0, len(src.Cells))
 		for col, c := range src.Cells {
 			sp := parser.Span{Cols: 1, Rows: 1}
@@ -1301,7 +1330,7 @@ func (f *flow) table(line int, st *style.Style, a area, tbl *parser.Table) error
 			if declared != nil && name == "td" {
 				numStr, hasNum = declared.Number(c)
 			}
-			tc, err := f.cell(src.Line, elem, align, c.Content, hasNum, numStr, limit)
+			tc, err := f.cell(src.Line, elem, align, c.Content, hasNum, numStr, limit, trOverrodeDir, &rowStyle)
 			if err != nil {
 				return err
 			}
@@ -1309,7 +1338,7 @@ func (f *flow) table(line int, st *style.Style, a area, tbl *parser.Table) error
 			tc.rows = sp.Rows
 			cells = append(cells, tc)
 		}
-		f.cascade.Leave()
+		f.leave()
 		grid = append(grid, gridRow{source: src, style: rowStyle, cells: cells})
 	}
 

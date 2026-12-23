@@ -13,9 +13,20 @@ import (
 
 var (
 	tagFvar = opentype.MustNewTag("fvar")
+	tagGvar = opentype.MustNewTag("gvar")
+	tagCFF2 = opentype.MustNewTag("CFF2")
+	tagCOLR = opentype.MustNewTag("COLR")
+	tagCPAL = opentype.MustNewTag("CPAL")
+	tagCBDT = opentype.MustNewTag("CBDT")
+	tagCBLC = opentype.MustNewTag("CBLC")
+	tagSbix = opentype.MustNewTag("sbix")
+	tagSVG  = opentype.MustNewTag("SVG ")
+	tagGlyf = opentype.MustNewTag("glyf")
+	tagCFF  = opentype.MustNewTag("CFF ")
 	tagHhea = opentype.MustNewTag("hhea")
-	tagPost = opentype.MustNewTag("post")
-	tagOS2  = opentype.MustNewTag("OS/2")
+
+	variableTables    = [...]opentype.Tag{tagFvar, tagGvar, tagCFF2}
+	colorBitmapTables = [...]opentype.Tag{tagCOLR, tagCPAL, tagCBDT, tagCBLC, tagSbix, tagSVG}
 )
 
 // Face is one embedded font face with the metrics layout needs in font units.
@@ -71,24 +82,30 @@ func loadFace(doc *parser.Document, id string, line int) (Face, error) {
 	if err != nil {
 		return Face{}, err
 	}
-	if len(raw) >= 4 && string(raw[:4]) == "ttcf" {
+	if len(raw) < 12 {
+		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+	}
+	switch string(raw[:4]) {
+	case "\x00\x01\x00\x00", "true", "OTTO":
+	default:
 		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	loader, err := opentype.NewLoader(bytes.NewReader(raw))
 	if err != nil {
 		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
-	f, err := font.NewFont(loader)
-	if err != nil {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
-	}
-	if loader.HasTable(tagFvar) {
-		rawFvar, err := loader.RawTable(tagFvar)
-		if err == nil {
-			if fvar, _, err := tables.ParseFvar(rawFvar); err == nil && len(fvar.Axis) > 0 {
-				return Face{}, bad(fmt.Sprintf("asset `%s` is a variable font; embed one fixed style", asset.ID))
-			}
+	for _, tag := range variableTables {
+		if loader.HasTable(tag) {
+			return Face{}, bad(fmt.Sprintf("asset `%s` is a variable font; embed one fixed style", asset.ID))
 		}
+	}
+	for _, tag := range colorBitmapTables {
+		if loader.HasTable(tag) {
+			return Face{}, bad(fmt.Sprintf("asset `%s` is a colour or bitmap font, which this version does not support", asset.ID))
+		}
+	}
+	if !loader.HasTable(tagGlyf) && !loader.HasTable(tagCFF) {
+		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	rawHhea, err := loader.RawTable(tagHhea)
 	if err != nil {
@@ -98,22 +115,11 @@ func loadFace(doc *parser.Document, id string, line int) (Face, error) {
 	if err != nil {
 		return Face{}, bad(fmt.Sprintf("asset `%s` has no `hhea` table", asset.ID))
 	}
-
-	var underlinePos, underlineThick int64
-	if rawPost, err := loader.RawTable(tagPost); err == nil {
-		if post, _, err := tables.ParsePost(rawPost); err == nil {
-			underlinePos = int64(post.UnderlinePosition)
-			underlineThick = int64(post.UnderlineThickness)
-		}
+	f, err := font.NewFont(loader)
+	if err != nil {
+		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
-
-	var strikePos, strikeThick int64
-	if rawOS2, err := loader.RawTable(tagOS2); err == nil {
-		if os2, _, err := tables.ParseOs2(rawOS2); err == nil {
-			strikePos = int64(os2.YStrikeoutPosition)
-			strikeThick = int64(os2.YStrikeoutSize)
-		}
-	}
+	ff := font.NewFace(f)
 
 	return Face{
 		Asset:          id,
@@ -124,11 +130,25 @@ func loadFace(doc *parser.Document, id string, line int) (Face, error) {
 		UnitsPerEm:     int64(f.Upem()),
 		Ascent:         int64(hhea.Ascender),
 		Descent:        -int64(hhea.Descender),
-		UnderlinePos:   underlinePos,
-		UnderlineThick: underlineThick,
-		StrikePos:      strikePos,
-		StrikeThick:    strikeThick,
+		UnderlinePos:   int64(ff.LineMetric(font.UnderlinePosition)),
+		UnderlineThick: int64(ff.LineMetric(font.UnderlineThickness)),
+		StrikePos:      int64(ff.LineMetric(font.StrikethroughPosition)),
+		StrikeThick:    int64(ff.LineMetric(font.StrikethroughThickness)),
 	}, nil
+}
+
+// Primary returns the index of the first embedded face matching family,
+// weight, and italic without allocating.
+func (f *Fonts) Primary(family []string, weight uint16, italic bool) (int, bool) {
+	for _, name := range family {
+		for i := range f.Faces {
+			face := &f.Faces[i]
+			if face.Family == name && face.Weight == weight && face.Italic == italic {
+				return i, true
+			}
+		}
+	}
+	return -1, false
 }
 
 // Candidates returns the indices of faces matching family, weight, and italic

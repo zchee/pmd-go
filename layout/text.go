@@ -120,9 +120,8 @@ type highlight struct {
 
 // primary returns the index of the first embedded face matching st.
 func primary(st *style.Style, fonts *Fonts) (int, *parser.Error) {
-	candidates := fonts.Candidates(st.FontFamily, st.FontWeight, st.Italic)
-	if len(candidates) > 0 {
-		return candidates[0], nil
+	if idx, ok := fonts.Primary(st.FontFamily, st.FontWeight, st.Italic); ok {
+		return idx, nil
 	}
 	_, err := fonts.ForChar(nil, st.FontFamily, st.FontWeight, st.Italic, ' ')
 	return -1, err

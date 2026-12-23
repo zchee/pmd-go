@@ -29,17 +29,6 @@ func loadFontsFromStylesheet(doc *parser.Document, sheet *style.Stylesheet) (*Fo
 	return &Fonts{Faces: faces}, nil
 }
 
-func convertPage(p style.Page) Page {
-	return Page{
-		Width:        p.Width,
-		Height:       p.Height,
-		MarginTop:    p.MarginTop,
-		MarginRight:  p.MarginRight,
-		MarginBottom: p.MarginBottom,
-		MarginLeft:   p.MarginLeft,
-	}
-}
-
 // Compute lays out doc using its stylesheet and embedded fonts, repeating
 // until page references converge or maxPasses is exceeded.
 func Compute(doc *parser.Document) (*Result, error) {
@@ -69,7 +58,7 @@ func Compute(doc *parser.Document) (*Result, error) {
 		}
 		if changedLine < 0 {
 			return &Result{
-				Page:     convertPage(sheet.Page),
+				Page:     sheet.Page,
 				Pages:    pass.pages,
 				Labels:   pass.labels,
 				Warnings: pass.warnings,
@@ -281,6 +270,7 @@ func layOutOnce(doc *parser.Document, sheet *style.Stylesheet, fonts *Fonts, sh 
 		for _, st := range s.strips {
 			r0 := &rows[st.start]
 			if r0.hasRepeat {
+				items = append(items, Item{Kind: ItemPart, Part: Part{Kind: PartNone}})
 				repTop, _, _ := at(st.start)
 				for i := r0.repeatStart; i < r0.repeatEnd; i++ {
 					hr := &rows[i]
@@ -373,10 +363,7 @@ func (fs fontState) equals(face int, size Units, color parser.RGB, features []pa
 
 // recorded converts the layout into canonical parser.Recorded records.
 func (r *Result) recorded() *parser.Recorded {
-	faces := make([]string, len(r.Fonts.Faces))
-	for i := range r.Fonts.Faces {
-		faces[i] = r.Fonts.Faces[i].Asset
-	}
+	faces := r.Faces()
 	pages := make([]parser.RecordedPage, len(r.Pages))
 	for i, items := range r.Pages {
 		recs := make([]parser.Record, 0, len(items)/4)
@@ -530,6 +517,9 @@ func (r *Result) Record() string {
 
 // Confirm checks a raw %PMD:layout section byte-for-byte against r.Record().
 func (r *Result) Confirm(raw *parser.Raw) error {
+	if raw == nil {
+		return parser.NewError(1, "no-layout", "document has no recorded layout")
+	}
 	record := r.Record()
 	if record == raw.Text {
 		return nil
@@ -591,8 +581,12 @@ func Paint(doc *parser.Document) (*Result, error) {
 	labels := make([]string, 0, len(recorded.Pages))
 	var width, height Units
 
-	for _, pg := range recorded.Pages {
-		width, height = pg.Width, pg.Height
+	for i, pg := range recorded.Pages {
+		if i == 0 {
+			width, height = pg.Width, pg.Height
+		} else if pg.Width != width || pg.Height != height {
+			return nil, parser.NewError(pg.Line, "bad-layout", fmt.Sprintf("page %d has size %dx%d, expected %dx%d", i+1, pg.Width, pg.Height, width, height))
+		}
 		items := make([]Item, 0, len(pg.Records))
 		var hasFont bool
 		var curFont fontState
