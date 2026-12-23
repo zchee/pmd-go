@@ -264,7 +264,7 @@ func (o *pdfObjects) finish(root, info int) []byte {
 	id := o.packed(dict, table)
 	out = fmt.Appendf(out, "%d 0 obj\n", id)
 	out = append(out, o.bodies[id-1]...)
-	out = fmt.Appendf(out, "\nendobj\nstartxref\n%d\n%%EOF\n", start)
+	out = fmt.Appendf(out, "\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
 	return out
 }
 
@@ -1029,4 +1029,1151 @@ func writeImage(objs *pdfObjects, img *Image) (int, *parser.Error) {
 			img.ID, img.MediaType,
 		))
 	}
+}
+
+// blockPlainText renders blocks as plain text with one line per paragraph,
+// omitting object replacement placeholders and prefixing task items with
+// Unicode ballot box characters.
+func blockPlainText(blocks []parser.Block, out *strings.Builder) {
+	appendLine := func(text string) {
+		if out.Len() > 0 {
+			out.WriteByte('\n')
+		}
+		for _, r := range text {
+			if r != objectChar {
+				out.WriteRune(r)
+			}
+		}
+	}
+	for i := range blocks {
+		b := &blocks[i]
+		switch b.Kind {
+		case parser.BlockHeading, parser.BlockParagraph:
+			appendLine(textOfInlines(b.Content))
+		case parser.BlockCode, parser.BlockHTML:
+			appendLine(strings.TrimRight(b.Text, " \t\r\n"))
+		case parser.BlockQuote, parser.BlockDirective:
+			blockPlainText(b.Children, out)
+		case parser.BlockList:
+			for idx, item := range b.Items {
+				before := out.Len()
+				blockPlainText(item, out)
+				if checked, ok := parser.TickedAt(b.Ticked, idx); ok {
+					prefix := "\u2610 "
+					if checked {
+						prefix = "\u2612 "
+					}
+					full := out.String()
+					at := before
+					if strings.HasPrefix(full[before:], "\n") {
+						at++
+					}
+					out.Reset()
+					out.WriteString(full[:at])
+					out.WriteString(prefix)
+					out.WriteString(full[at:])
+				}
+			}
+		case parser.BlockTable:
+			allRows := make([]parser.TableRow, 0, len(b.Head)+len(b.Rows))
+			allRows = append(allRows, b.Head...)
+			allRows = append(allRows, b.Rows...)
+			for r := range allRows {
+				cells := make([]string, len(allRows[r].Cells))
+				for c, cell := range allRows[r].Cells {
+					cells[c] = textOfInlines(cell.Content)
+				}
+				appendLine(strings.Join(cells, " | "))
+			}
+		case parser.BlockRule:
+		}
+	}
+}
+
+const noteColor = "/C [1 0.914 0.541]"
+
+func noteEntries(number int, comment *parser.Comment) string {
+	var text strings.Builder
+	blockPlainText(comment.Content, &text)
+	var out strings.Builder
+	fmt.Fprintf(&out, " /NM (comment-%d) /Contents %s", number, pdfTextString(text.String()))
+	if comment.By != nil {
+		fmt.Fprintf(&out, " /T %s", pdfTextString(*comment.By))
+	}
+	if comment.Date != nil {
+		fmt.Fprintf(&out, " /M (%s)", pdfDate(*comment.Date))
+	}
+	return out.String()
+}
+
+func writeNote(objs *pdfObjects, entries string, places [][4]Units, pageHeight Units, blank int) (int, string) {
+	var boxes [][4]Units
+	for _, p := range places {
+		if p[2] > 0 {
+			boxes = append(boxes, p)
+		}
+	}
+	if len(boxes) == 0 {
+		var x, y Units
+		if len(places) > 0 {
+			x, y = places[0][0], places[0][1]
+		}
+		right := max(x-2000, 20_000)
+		top := pageHeight - y
+		rect := fmt.Sprintf("[%s %s %s %s]", pdfPt(right-20_000), pdfPt(top-20_000), pdfPt(right), pdfPt(top))
+		body := fmt.Sprintf("<< /Type /Annot /Subtype /Text /Rect %s /Name /Comment %s%s >>", rect, noteColor, entries)
+		return objs.addString(body), rect
+	}
+	first := boxes[0]
+	around := [4]Units{first[0], first[1], first[0] + first[2], first[1] + first[3]}
+	var corners strings.Builder
+	for _, box := range boxes {
+		x, y, w, h := box[0], box[1], box[2], box[3]
+		left, right := pdfPt(x), pdfPt(x+w)
+		top, bottom := pdfPt(pageHeight-y), pdfPt(pageHeight-y-h)
+		fmt.Fprintf(&corners, "%s %s %s %s %s %s %s %s ", left, top, right, top, left, bottom, right, bottom)
+		around[0] = min(around[0], x)
+		around[1] = min(around[1], y)
+		around[2] = max(around[2], x+w)
+		around[3] = max(around[3], y+h)
+	}
+	rect := fmt.Sprintf("[%s %s %s %s]",
+		pdfPt(around[0]), pdfPt(pageHeight-around[3]), pdfPt(around[2]), pdfPt(pageHeight-around[1]),
+	)
+	body := fmt.Sprintf(
+		"<< /Type /Annot /Subtype /Highlight /Rect %s /QuadPoints [%s] %s /CA 0 /AP << /N %d 0 R >>%s >>",
+		rect, strings.TrimRight(corners.String(), " "), noteColor, blank, entries,
+	)
+	return objs.addString(body), rect
+}
+
+type outlinePlace struct {
+	heading int
+	dest    string
+}
+
+func writeOutline(objs *pdfObjects, headings []parser.Heading, places []outlinePlace) (int, bool) {
+	type outlineEntry struct {
+		level uint8
+		title string
+		dest  string
+	}
+	var entries []outlineEntry
+	for _, p := range places {
+		if p.heading < 0 || p.heading >= len(headings) {
+			continue
+		}
+		raw := textOfInlines(headings[p.heading].Content)
+		title := strings.TrimSpace(strings.ReplaceAll(raw, string(objectChar), ""))
+		if title != "" {
+			entries = append(entries, outlineEntry{
+				level: headings[p.heading].Level,
+				title: title,
+				dest:  p.dest,
+			})
+		}
+	}
+	if len(entries) == 0 {
+		return 0, false
+	}
+	root := objs.reserve()
+	ids := make([]int, len(entries))
+	for i := range ids {
+		ids[i] = objs.reserve()
+	}
+	under := make([][]int, len(entries)+1)
+	parents := make([]int, len(entries))
+	var open []int
+	for i, e := range entries {
+		for len(open) > 0 && entries[open[len(open)-1]].level >= e.level {
+			open = open[:len(open)-1]
+		}
+		parent := len(entries)
+		if len(open) > 0 {
+			parent = open[len(open)-1]
+		}
+		under[parent] = append(under[parent], i)
+		parents[i] = parent
+		open = append(open, i)
+	}
+	below := make([]int, len(entries)+1)
+	for i := len(entries) - 1; i >= 0; i-- {
+		below[parents[i]] += 1 + below[i]
+	}
+	objOf := func(i int) int {
+		if i >= 0 && i < len(ids) {
+			return ids[i]
+		}
+		return root
+	}
+	ends := func(i int) string {
+		list := under[i]
+		if len(list) == 0 {
+			return ""
+		}
+		return fmt.Sprintf(" /First %d 0 R /Last %d 0 R /Count %d", ids[list[0]], ids[list[len(list)-1]], below[i])
+	}
+	for i, e := range entries {
+		beside := under[parents[i]]
+		at := slices.Index(beside, i)
+		var body strings.Builder
+		fmt.Fprintf(&body, "<< /Title %s /Parent %d 0 R /Dest %s", pdfTextString(e.title), objOf(parents[i]), e.dest)
+		if at > 0 {
+			fmt.Fprintf(&body, " /Prev %d 0 R", ids[beside[at-1]])
+		}
+		if at+1 < len(beside) {
+			fmt.Fprintf(&body, " /Next %d 0 R", ids[beside[at+1]])
+		}
+		body.WriteString(ends(i))
+		body.WriteString(" >>")
+		objs.setString(ids[i], body.String())
+	}
+	objs.setString(root, fmt.Sprintf("<< /Type /Outlines%s >>", ends(len(entries))))
+	return root, true
+}
+
+type markPair struct {
+	marked int
+	empty  int
+}
+
+type formWidget struct {
+	object    int
+	entries   string
+	states    *markPair
+	hasOption bool
+	option    string
+}
+
+type formField struct {
+	kind    string
+	name    string
+	typed   string
+	widgets []formWidget
+}
+
+type openKind uint8
+
+const (
+	openNothing openKind = iota
+	openDecoration
+	openElem
+)
+
+type openState struct {
+	kind openKind
+	elem int
+}
+
+type linkBox struct {
+	place   [4]Units
+	target  string
+	hasLeaf bool
+	leaf    int
+	hasElem bool
+	elem    int
+	object  int
+	body    string
+	text    string
+}
+
+type lastLink struct {
+	leaf   int
+	elem   int
+	target string
+	words  bool
+	left   bool
+}
+
+type langSpan struct {
+	owner int
+	lang  string
+	elem  int
+}
+
+type pdfTagger struct {
+	tree    *tagTree
+	on      bool
+	pages   int
+	hasLeaf bool
+	leaf    int
+	open    openState
+	marked  [][]int
+	held    []int
+	links   []linkBox
+	last    *lastLink
+	hasLang bool
+	lang    string
+	span    *langSpan
+	notes   map[int]int
+}
+
+func (t *pdfTagger) page() int {
+	return len(t.marked) - 1
+}
+
+func (t *pdfTagger) enter(c *pdfContent, hasElem bool, elem int) {
+	wanted := openState{kind: openDecoration}
+	if hasElem {
+		wanted = openState{kind: openElem, elem: elem}
+	}
+	if t.open == wanted || !t.on {
+		return
+	}
+	t.leave(c)
+	if !hasElem {
+		c.out.WriteString("/Artifact BMC\n")
+	} else {
+		p := t.page()
+		mark := len(t.marked[p])
+		t.marked[p] = append(t.marked[p], elem)
+		t.tree.mark(elem, p, mark)
+		fmt.Fprintf(&c.out, "/%s << /MCID %d >> BDC\n", t.tree.tag(elem), mark)
+	}
+	t.open = wanted
+}
+
+func (t *pdfTagger) leave(c *pdfContent) {
+	if t.open.kind != openNothing {
+		c.text(false)
+		c.out.WriteString("EMC\n")
+		t.open = openState{kind: openNothing}
+	}
+}
+
+func (t *pdfTagger) nextKey() string {
+	if t.on {
+		return fmt.Sprintf(" /StructParent %d", t.pages+len(t.held))
+	}
+	return ""
+}
+
+func (t *pdfTagger) notesAt(run *TextRun, marked map[int][][4]Units, c *pdfContent) {
+	if !t.hasLeaf || len(marked) == 0 {
+		return
+	}
+	var reach Units
+	if len(run.Glyphs) > 0 {
+		reach = run.Glyphs[len(run.Glyphs)-1].X
+	}
+	keys := slices.Sorted(maps.Keys(marked))
+	for _, num := range keys {
+		if _, exists := t.notes[num]; exists {
+			continue
+		}
+		starts := false
+		for _, place := range marked[num] {
+			x, y, w, h := place[0], place[1], place[2], place[3]
+			over := run.X < x+w && run.X+reach >= x
+			if w == 0 || (over && run.Baseline >= y && run.Baseline <= y+h) {
+				starts = true
+				break
+			}
+		}
+		if !starts {
+			continue
+		}
+		t.leave(c)
+		elem := t.tree.child(t.leaf, "Annot", "")
+		t.tree.hold(elem)
+		t.notes[num] = elem
+		t.span = nil
+	}
+}
+
+func (t *pdfTagger) note(comment, page, noteObj int) {
+	if !t.on {
+		return
+	}
+	elem, exists := t.notes[comment]
+	if !exists {
+		elem = t.tree.child(t.tree.root(), "Annot", "")
+		t.tree.hold(elem)
+		t.notes[comment] = elem
+	}
+	t.tree.object(elem, page, noteObj)
+	t.held = append(t.held, elem)
+}
+
+func (t *pdfTagger) reply(comment, answered int) {
+	if elem, ok := t.notes[answered]; ok {
+		t.notes[comment] = elem
+	}
+}
+
+func (t *pdfTagger) hold(elem, object int) int {
+	p := t.page()
+	t.tree.hold(elem)
+	t.tree.object(elem, p, object)
+	t.held = append(t.held, elem)
+	return t.pages + len(t.held) - 1
+}
+
+func (t *pdfTagger) word(run *TextRun) (int, bool) {
+	owner, hasOwner := t.owner(run)
+	if !hasOwner || !t.hasLang {
+		t.span = nil
+		return owner, hasOwner
+	}
+	if t.span != nil && t.span.owner == owner && t.span.lang == t.lang {
+		return t.span.elem, true
+	}
+	says := " /Lang " + pdfTextString(t.lang)
+	elem := t.tree.child(owner, "Span", says)
+	t.tree.hold(elem)
+	t.span = &langSpan{owner: owner, lang: t.lang, elem: elem}
+	return elem, true
+}
+
+func (t *pdfTagger) owner(run *TextRun) (int, bool) {
+	linkIdx := -1
+	for i := range t.links {
+		l := &t.links[i]
+		x, y, w, h := l.place[0], l.place[1], l.place[2], l.place[3]
+		inside := run.X >= x && run.X < x+w && run.Baseline >= y && run.Baseline <= y+h
+		if l.hasLeaf == t.hasLeaf && (!l.hasLeaf || l.leaf == t.leaf) && inside {
+			linkIdx = i
+			break
+		}
+	}
+	if linkIdx < 0 {
+		if t.last != nil {
+			t.last.left = true
+		}
+		return t.leaf, t.hasLeaf
+	}
+	link := &t.links[linkIdx]
+	if link.text != "" {
+		link.text += " "
+	}
+	link.text += run.Text
+	if !link.hasElem {
+		return 0, false
+	}
+	t.tree.hold(link.elem)
+	if t.last != nil {
+		if t.last.elem == link.elem {
+			t.last.words = true
+			t.last.left = false
+		} else {
+			t.last.left = true
+		}
+	}
+	return link.elem, true
+}
+
+func (t *pdfTagger) link(place [4]Units, target string, object int, body string) {
+	var hasElem bool
+	var elem int
+	if t.hasLeaf {
+		hasElem = true
+		if t.last != nil && t.last.leaf == t.leaf && t.last.target == target && t.last.words && !t.last.left {
+			elem = t.last.elem
+		} else {
+			elem = t.tree.child(t.leaf, "Link", "")
+		}
+		t.last = &lastLink{
+			leaf:   t.leaf,
+			elem:   elem,
+			target: target,
+			words:  false,
+			left:   false,
+		}
+	}
+	t.links = append(t.links, linkBox{
+		place:   place,
+		target:  target,
+		hasLeaf: t.hasLeaf,
+		leaf:    t.leaf,
+		hasElem: hasElem,
+		elem:    elem,
+		object:  object,
+		body:    body,
+	})
+}
+
+func (t *pdfTagger) endPage(c *pdfContent, objs *pdfObjects) {
+	t.leave(c)
+	links := t.links
+	t.links = nil
+	for i := range links {
+		link := &links[i]
+		body := link.body
+		said := link.text
+		if said == "" {
+			said = strings.TrimLeft(link.target, "#")
+		}
+		body += " /Contents " + pdfTextString(said)
+		if link.hasElem {
+			key := t.hold(link.elem, link.object)
+			body += fmt.Sprintf(" /StructParent %d", key)
+		}
+		body += " >>"
+		objs.setString(link.object, body)
+	}
+}
+
+// valueWords returns the relative indices within after of text runs that spell
+// value with whitespace ignored.
+func valueWords(after []Item, value string) []int {
+	stripSpace := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if r != ' ' && r != '\t' && r != '\n' && r != '\r' && r != '\u00a0' {
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
+	rest := stripSpace(value)
+	var words []int
+	for i := range after {
+		switch after[i].Kind {
+		case ItemRect:
+			continue
+		case ItemText:
+			word := stripSpace(after[i].Run.Text)
+			if word == "" {
+				break
+			}
+			left, ok := strings.CutPrefix(rest, word)
+			if !ok {
+				break
+			}
+			rest = left
+			words = append(words, i)
+		default:
+			if rest == "" {
+				return words
+			}
+			return nil
+		}
+	}
+	if rest == "" {
+		return words
+	}
+	return nil
+}
+
+func writeMark(objs *pdfObjects, width, height Units, hasColor bool, color parser.RGB) int {
+	var content strings.Builder
+	if hasColor {
+		inset := divRound(width, 4)
+		side := width - 2*inset
+		fmt.Fprintf(&content, "%s rg %s %s %s %s re f",
+			pdfRGB(color), pdfPt(inset), pdfPt(height-inset-side), pdfPt(side), pdfPt(side),
+		)
+	}
+	dict := fmt.Sprintf("/Type /XObject /Subtype /Form /BBox [0 0 %s %s] /Resources << >>", pdfPt(width), pdfPt(height))
+	return objs.stream(dict, []byte(content.String()))
+}
+
+func writeFields(objs *pdfObjects, fields []formField, doc *parser.Document) string {
+	var roots strings.Builder
+	for i := range fields {
+		field := &fields[i]
+		filled, hasFilled := doc.FormValue(field.name)
+		title := pdfTextString(field.name)
+		options := make([]string, len(field.widgets))
+		for j := range field.widgets {
+			options[j] = field.widgets[j].option
+		}
+
+		var onStates []string
+		var entries string
+		switch field.kind {
+		case "check":
+			state := "/Off"
+			if hasFilled && filled == "yes" {
+				state = "/Yes"
+			}
+			onStates = make([]string, len(options))
+			for j := range onStates {
+				onStates[j] = "/Yes"
+			}
+			entries = fmt.Sprintf("/FT /Btn /T %s /TU %s /DA (%s) /V %s", title, title, field.typed, state)
+		case "choice":
+			named := true
+			for _, opt := range options {
+				if opt == "" || opt == "Off" || len(opt) > 127 {
+					named = false
+					break
+				}
+			}
+			onStates = make([]string, len(options))
+			for j, opt := range options {
+				if named {
+					onStates[j] = pdfName(opt)
+				} else {
+					onStates[j] = fmt.Sprintf("/%d", j)
+				}
+			}
+			state := "/Off"
+			if hasFilled {
+				for j, opt := range options {
+					if opt == filled {
+						state = onStates[j]
+						break
+					}
+				}
+			}
+			entries = fmt.Sprintf("/FT /Btn /Ff 32768 /T %s /TU %s /DA (%s) /V %s", title, title, field.typed, state)
+			if !named {
+				vals := make([]string, len(options))
+				for j, opt := range options {
+					vals[j] = pdfTextString(opt)
+				}
+				entries += fmt.Sprintf(" /Opt [%s]", strings.Join(vals, " "))
+			}
+		default:
+			val := ""
+			if hasFilled {
+				val = " /V " + pdfTextString(filled)
+			}
+			entries = fmt.Sprintf("/FT /Tx /T %s /TU %s /DA (%s)%s", title, title, field.typed, val)
+		}
+
+		parent := 0
+		if field.kind == "choice" || len(field.widgets) > 1 {
+			parent = objs.reserve()
+		}
+		var kids strings.Builder
+		for j := range field.widgets {
+			w := &field.widgets[j]
+			var body strings.Builder
+			fmt.Fprintf(&body, "<< %s", w.entries)
+			if w.states != nil && j < len(onStates) {
+				state := onStates[j]
+				isOn := false
+				if field.kind == "check" {
+					isOn = hasFilled && filled == "yes"
+				} else {
+					isOn = w.hasOption && hasFilled && filled == w.option
+				}
+				shown := "/Off"
+				if isOn {
+					shown = state
+				}
+				fmt.Fprintf(&body, " /AP << /N << %s %d 0 R /Off %d 0 R >> >> /AS %s",
+					state, w.states.marked, w.states.empty, shown,
+				)
+			}
+			if parent > 0 {
+				fmt.Fprintf(&body, " /Parent %d 0 R >>", parent)
+				fmt.Fprintf(&kids, "%d 0 R ", w.object)
+			} else {
+				fmt.Fprintf(&body, " %s >>", entries)
+				fmt.Fprintf(&roots, "%d 0 R ", w.object)
+			}
+			objs.setString(w.object, body.String())
+		}
+		if parent > 0 {
+			objs.setString(parent, fmt.Sprintf("<< %s /Kids [%s] >>", entries, strings.TrimRight(kids.String(), " ")))
+			fmt.Fprintf(&roots, "%d 0 R ", parent)
+		}
+	}
+	return roots.String()
+}
+
+func linkAction(target string) (string, bool) {
+	if id, ok := strings.CutPrefix(target, "#"); ok {
+		return "/Dest " + pdfTextString(id), true
+	}
+	if strings.HasPrefix(target, "asset:") {
+		return "", false
+	}
+	var url strings.Builder
+	url.Grow(len(target))
+	for i := range len(target) {
+		b := target[i]
+		switch {
+		case b == '(' || b == ')' || b == '\\':
+			url.WriteByte('\\')
+			url.WriteByte(b)
+		case b >= 0x21 && b <= 0x7e:
+			url.WriteByte(b)
+		default:
+			fmt.Fprintf(&url, "%%%02X", b)
+		}
+	}
+	return fmt.Sprintf("/A << /S /URI /URI (%s) >>", url.String()), true
+}
+
+// PDF writes the laid-out document as a PDF 1.7 file using metadata, assets,
+// headings, form fields, and comments from doc.
+func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
+	var faces []Face
+	if r.Fonts != nil {
+		faces = r.Fonts.Faces
+	}
+	fonts := make([]*fontUse, 0, len(faces))
+	for i := range faces {
+		face := &faces[i]
+		asset, ok := doc.AssetByID(face.Asset)
+		if !ok {
+			return nil, parser.NewError(0, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", face.Asset))
+		}
+		raw, err := asset.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		fu, ferr := readFontUse(raw, face.Asset)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if face.Font != nil {
+			if gid, ok := face.Font.NominalGlyph(' '); ok && gid <= 0xffff {
+				fu.space = uint16(gid)
+				fu.hasSpace = true
+			}
+		}
+		fonts = append(fonts, fu)
+	}
+
+	drawings := make([]*svgdraw.Drawing, len(r.Images))
+	for i := range r.Images {
+		if r.Images[i].MediaType == "image/svg+xml" {
+			d, err := readDrawing(&r.Images[i])
+			if err != nil {
+				return nil, err
+			}
+			drawings[i] = d
+		}
+	}
+
+	var objs pdfObjects
+	catalog := objs.reserve()
+	pagesObj := objs.reserve()
+	infoObj := objs.reserve()
+	resourcesObj := objs.reserve()
+
+	kids := make([]int, 0, len(r.Pages))
+	places := make(map[string]string)
+	var headings []outlinePlace
+	type writtenPage struct {
+		obj    int
+		stream int
+		annots string
+	}
+	written := make([]writtenPage, 0, len(r.Pages))
+	comments := doc.CommentList()
+	blank := 0
+	if len(comments) > 0 {
+		blank = objs.stream("/Type /XObject /Subtype /Form /BBox [0 0 0 0]", nil)
+	}
+	type notedInfo struct {
+		page int
+		obj  int
+		rect string
+	}
+	noted := make(map[int]notedInfo)
+
+	var form []formField
+	named := make(map[string]int)
+	fieldList := doc.FieldList()
+	kinds := make(map[string]string, len(fieldList))
+	for i := range fieldList {
+		kinds[fieldList[i].Name] = fieldList[i].Kind
+	}
+	type markKey struct {
+		width    Units
+		height   Units
+		hasColor bool
+		color    parser.RGB
+	}
+	marks := make(map[markKey]int)
+
+	hasTaggedPart := false
+	for _, items := range r.Pages {
+		for i := range items {
+			if items[i].Kind == ItemPart && items[i].Part.Kind != PartNone {
+				hasTaggedPart = true
+				break
+			}
+		}
+		if hasTaggedPart {
+			break
+		}
+	}
+	tagger := pdfTagger{
+		tree:   newTagTree(doc),
+		on:     hasTaggedPart,
+		pages:  len(r.Pages),
+		marked: make([][]int, 0, len(r.Pages)),
+		notes:  make(map[int]int),
+	}
+
+	for _, items := range r.Pages {
+		pageObj := objs.reserve()
+		tagger.marked = append(tagger.marked, nil)
+		tagger.hasLeaf = false
+		tagger.leaf = 0
+		tagger.hasLang = false
+		tagger.lang = ""
+		var annots strings.Builder
+		marked := make(map[int][][4]Units)
+		content := newPDFContent(r.Page.Height)
+		taken := make([]bool, len(items))
+
+		for idx := range items {
+			if taken[idx] {
+				continue
+			}
+			it := &items[idx]
+			switch it.Kind {
+			case ItemRect:
+				tagger.enter(content, false, 0)
+				content.rect(it.X, it.Y, it.Width, it.Height, it.Color)
+			case ItemText:
+				run := &it.Run
+				tagger.notesAt(run, marked, content)
+				elem, hasElem := tagger.word(run)
+				tagger.enter(content, hasElem, elem)
+				fu := fonts[run.Face]
+				plain := fu.note(run)
+				space, hasSpace := fu.spaceAfter(run, items[idx+1:])
+				content.run(run, fu, plain, hasSpace, space)
+			case ItemImage:
+				hasFigure := false
+				figure := 0
+				if tagger.hasLeaf {
+					if said, ok := tagger.tree.nextSaid(tagger.leaf); ok && strings.TrimSpace(said) != "" {
+						top := r.Page.Height - it.Y
+						bottom := r.Page.Height - it.Y - it.Height
+						langEntry := ""
+						if tagger.hasLang {
+							langEntry = " /Lang " + pdfTextString(tagger.lang)
+						}
+						entries := fmt.Sprintf(
+							"%s /Alt %s /A << /O /Layout /BBox [%s %s %s %s] >>",
+							langEntry, pdfTextString(said),
+							pdfPt(it.X), pdfPt(bottom), pdfPt(it.X+it.Width), pdfPt(top),
+						)
+						figure = tagger.tree.child(tagger.leaf, "Figure", entries)
+						tagger.tree.hold(figure)
+						tagger.span = nil
+						hasFigure = true
+					}
+				}
+				tagger.enter(content, hasFigure, figure)
+				content.image([4]Units{it.X, it.Y, it.Width, it.Height}, it.Image, drawings[it.Image])
+			case ItemAnchor:
+				top := pdfPt(r.Page.Height - it.Y)
+				if _, exists := places[it.ID]; !exists {
+					places[it.ID] = fmt.Sprintf("[%d 0 R /XYZ %s %s null]", pageObj, pdfPt(it.X), top)
+				}
+			case ItemLink:
+				action, ok := linkAction(it.Target)
+				if !ok {
+					continue
+				}
+				top := r.Page.Height - it.Y
+				bottom := r.Page.Height - it.Y - it.Height
+				linkObj := objs.reserve()
+				body := fmt.Sprintf(
+					"<< /Type /Annot /Subtype /Link /Rect [%s %s %s %s] /Border [0 0 0] %s",
+					pdfPt(it.X), pdfPt(bottom), pdfPt(it.X+it.Width), pdfPt(top), action,
+				)
+				tagger.link([4]Units{it.X, it.Y, it.Width, it.Height}, it.Target, linkObj, body)
+				fmt.Fprintf(&annots, "%d 0 R ", linkObj)
+			case ItemHeading:
+				top := pdfPt(r.Page.Height - it.Y)
+				dest := fmt.Sprintf("[%d 0 R /XYZ %s %s null]", pageObj, pdfPt(it.X), top)
+				headings = append(headings, outlinePlace{heading: it.Heading, dest: dest})
+			case ItemComment:
+				marked[it.Comment] = append(marked[it.Comment], [4]Units{it.X, it.Y, it.Width, it.Height})
+			case ItemPart:
+				tagger.leaf, tagger.hasLeaf = tagger.tree.part(it.Part)
+			case ItemLang:
+				tagger.hasLang = it.HasLang
+				tagger.lang = it.Lang
+			case ItemField:
+				x, y, w, h := it.X, it.Y, it.Width, it.Height
+				top := r.Page.Height - y
+				bottom := r.Page.Height - y - h
+				rect := fmt.Sprintf("[%s %s %s %s]", pdfPt(x), pdfPt(bottom), pdfPt(x+w), pdfPt(top))
+				widgetObj := objs.reserve()
+				fmt.Fprintf(&annots, "%d 0 R ", widgetObj)
+				entries := fmt.Sprintf("/Type /Annot /Subtype /Widget /Rect %s /F 4 /P %d 0 R", rect, pageObj)
+				if tagger.hasLeaf {
+					elem := tagger.tree.child(tagger.leaf, "Form", "")
+					key := tagger.hold(elem, widgetObj)
+					tagger.span = nil
+					entries += fmt.Sprintf(" /StructParent %d", key)
+				}
+				kind := "field"
+				if it.HasValue {
+					kind = "choice"
+				}
+				if known, ok := kinds[it.Name]; ok {
+					kind = known
+				}
+				after := items[idx+1:]
+				var states *markPair
+				if kind == "field" {
+					shown := newPDFContent(r.Page.Height)
+					filled, _ := doc.FormValue(it.Name)
+					for _, at := range valueWords(after, filled) {
+						run := &after[at].Run
+						fu := fonts[run.Face]
+						plain := fu.note(run)
+						shown.run(run, fu, plain, false, 0)
+						taken[idx+1+at] = true
+					}
+					shown.text(false)
+					dict := fmt.Sprintf("/Type /XObject /Subtype /Form /BBox %s /Resources %d 0 R", rect, resourcesObj)
+					body := "/Tx BMC\nq\n" + shown.out.String() + "Q\nEMC"
+					painted := objs.packed(dict, []byte(body))
+					entries += fmt.Sprintf(" /AP << /N %d 0 R >>", painted)
+				} else {
+					inset := divRound(w, 4)
+					side := w - 2*inset
+					square := Item{
+						Kind:   ItemRect,
+						X:      x + inset,
+						Y:      y + inset,
+						Width:  side,
+						Height: side,
+						Color:  it.Color,
+					}
+					lastRect := -1
+					for k := range after {
+						if after[k].Kind != ItemRect {
+							break
+						}
+						a := &after[k]
+						if a.X == square.X && a.Y == square.Y && a.Width == square.Width && a.Height == square.Height && a.Color == square.Color {
+							lastRect = k
+						}
+					}
+					if lastRect >= 0 {
+						taken[idx+1+lastRect] = true
+					}
+					getMark := func(hasColor bool, color parser.RGB) int {
+						mk := markKey{width: w, height: h, hasColor: hasColor, color: color}
+						if id, ok := marks[mk]; ok {
+							return id
+						}
+						id := writeMark(&objs, w, h, hasColor, color)
+						marks[mk] = id
+						return id
+					}
+					entries += " /MK << /CA (n) >>"
+					states = &markPair{
+						marked: getMark(true, it.Color),
+						empty:  getMark(false, parser.RGB{}),
+					}
+				}
+				fieldIdx, exists := named[it.Name]
+				if !exists {
+					typed := fmt.Sprintf("/ZaDb 0 Tf %s rg", pdfRGB(it.Color))
+					if kind == "field" {
+						typed = fmt.Sprintf("/Helv %s Tf %s rg", pdfPt(it.Size), pdfRGB(it.Color))
+					}
+					fieldIdx = len(form)
+					named[it.Name] = fieldIdx
+					form = append(form, formField{
+						kind:  kind,
+						name:  it.Name,
+						typed: typed,
+					})
+				}
+				form[fieldIdx].widgets = append(form[fieldIdx].widgets, formWidget{
+					object:    widgetObj,
+					entries:   entries,
+					states:    states,
+					hasOption: it.HasValue,
+					option:    it.Value,
+				})
+			}
+		}
+
+		tagger.endPage(content, &objs)
+		content.text(false)
+		streamObj := objs.packed("", []byte(strings.TrimRight(content.out.String(), " \t\r\n")))
+		commentKeys := slices.Sorted(maps.Keys(marked))
+		for _, num := range commentKeys {
+			if num < 0 || num >= len(comments) {
+				continue
+			}
+			key := tagger.nextKey()
+			entries := noteEntries(num, &comments[num]) + key
+			noteObj, rect := writeNote(&objs, entries, marked[num], r.Page.Height, blank)
+			tagger.note(num, tagger.page(), noteObj)
+			fmt.Fprintf(&annots, "%d 0 R ", noteObj)
+			if _, exists := noted[num]; !exists {
+				noted[num] = notedInfo{page: len(written), obj: noteObj, rect: rect}
+			}
+		}
+		written = append(written, writtenPage{obj: pageObj, stream: streamObj, annots: annots.String()})
+		kids = append(kids, pageObj)
+	}
+
+	// Unanchored comments: replies attach to their target comment; others sit
+	// stacked near the top-left corner of the first page.
+	loose := Units(0)
+	found := len(written) > 0
+	for found {
+		found = false
+		for num := range comments {
+			if _, exists := noted[num]; exists {
+				continue
+			}
+			c := &comments[num]
+			entries := noteEntries(num, c) + tagger.nextKey()
+			var (
+				pageIdx int
+				body    string
+				rect    string
+			)
+			if c.Re != nil {
+				answered := -1
+				for j := range comments {
+					if comments[j].ID != nil && *comments[j].ID == *c.Re {
+						answered = j
+						break
+					}
+				}
+				info, ok := noted[answered]
+				if answered < 0 || !ok {
+					continue
+				}
+				tagger.reply(num, answered)
+				pageIdx = info.page
+				rect = info.rect
+				body = fmt.Sprintf(
+					"<< /Type /Annot /Subtype /Text /Rect %s /IRT %d 0 R /AP << /N %d 0 R >>%s >>",
+					rect, info.obj, blank, entries,
+				)
+			} else {
+				top := r.Page.Height - 8000 - 22_000*loose
+				loose++
+				rect = fmt.Sprintf("[8 %s 28 %s]", pdfPt(top-20_000), pdfPt(top))
+				body = fmt.Sprintf(
+					"<< /Type /Annot /Subtype /Text /Rect %s /Name /Comment %s%s >>",
+					rect, noteColor, entries,
+				)
+				pageIdx = 0
+			}
+			noteObj := objs.addString(body)
+			tagger.note(num, pageIdx, noteObj)
+			written[pageIdx].annots += fmt.Sprintf("%d 0 R ", noteObj)
+			noted[num] = notedInfo{page: pageIdx, obj: noteObj, rect: rect}
+			found = true
+		}
+	}
+
+	structRoot, hasStruct := tagger.tree.write(&objs, kids, tagger.marked, tagger.held)
+	for i := range written {
+		wp := &written[i]
+		annotStr := ""
+		if wp.annots != "" {
+			annotStr = fmt.Sprintf(" /Annots [%s]", strings.TrimRight(wp.annots, " "))
+		}
+		tagged := ""
+		if hasStruct {
+			tagged = fmt.Sprintf(" /StructParents %d /Tabs /S", i)
+		}
+		objs.setString(wp.obj, fmt.Sprintf(
+			"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources %d 0 R /Contents %d 0 R%s%s >>",
+			pagesObj, pdfPt(r.Page.Width), pdfPt(r.Page.Height), resourcesObj, wp.stream, annotStr, tagged,
+		))
+	}
+
+	var fontList strings.Builder
+	for i, fu := range fonts {
+		if len(fu.used) > 0 {
+			id := writeFont(&objs, fu, faces[i].Asset)
+			fmt.Fprintf(&fontList, "/F%d %d 0 R ", i, id)
+		}
+	}
+	var imageList strings.Builder
+	for i := range r.Images {
+		var id int
+		if drawings[i] != nil {
+			id = writeDrawing(&objs, drawings[i])
+		} else {
+			var err *parser.Error
+			id, err = writeImage(&objs, &r.Images[i])
+			if err != nil {
+				return nil, err
+			}
+		}
+		fmt.Fprintf(&imageList, "/Im%d %d 0 R ", i, id)
+	}
+	objs.setString(resourcesObj, fmt.Sprintf("<< /Font << %s>> /XObject << %s>> >>", fontList.String(), imageList.String()))
+
+	kidRefs := make([]string, len(kids))
+	for i, k := range kids {
+		kidRefs[i] = fmt.Sprintf("%d 0 R", k)
+	}
+	objs.setString(pagesObj, fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", len(kids), strings.Join(kidRefs, " ")))
+
+	var labels strings.Builder
+	for i, label := range r.Labels {
+		fmt.Fprintf(&labels, "%d << /P %s >> ", i, pdfTextString(label))
+	}
+	var names strings.Builder
+	for _, id := range slices.Sorted(maps.Keys(places)) {
+		fmt.Fprintf(&names, "%s %s ", pdfTextString(id), places[id])
+	}
+	langEntry := ""
+	if lang, ok := doc.MetaValue("lang"); ok {
+		langEntry = " /Lang " + pdfTextString(lang)
+	}
+	treeEntry := ""
+	if hasStruct {
+		treeEntry = fmt.Sprintf(" /MarkInfo << /Marked true >> /StructTreeRoot %d 0 R", structRoot)
+	}
+	if _, ok := doc.MetaValue("title"); ok {
+		treeEntry += " /ViewerPreferences << /DisplayDocTitle true >>"
+	}
+	outlineEntry := ""
+	if outlineRoot, ok := writeOutline(&objs, doc.HeadingList(), headings); ok {
+		outlineEntry = fmt.Sprintf(" /Outlines %d 0 R", outlineRoot)
+	}
+	fieldRoots := writeFields(&objs, form, doc)
+	formEntry := ""
+	if fieldRoots != "" {
+		typed := objs.addString("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+		marked := objs.addString("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>")
+		formEntry = fmt.Sprintf(
+			" /AcroForm << /Fields [%s] /DR << /Font << /Helv %d 0 R /ZaDb %d 0 R >> >> /DA (/Helv 0 Tf 0 g) >>",
+			strings.TrimRight(fieldRoots, " "), typed, marked,
+		)
+	}
+	objs.setString(catalog, fmt.Sprintf(
+		"<< /Type /Catalog /Pages %d 0 R /PageLabels << /Nums [%s] >> /Names << /Dests << /Names [%s] >> >>%s%s%s%s >>",
+		pagesObj, labels.String(), names.String(), outlineEntry, formEntry, treeEntry, langEntry,
+	))
+
+	allMeta := func(key string) (string, bool) {
+		var vals []string
+		for _, e := range doc.Meta {
+			if e.Key == key {
+				vals = append(vals, e.Value)
+			}
+		}
+		if len(vals) == 0 {
+			return "", false
+		}
+		return strings.Join(vals, ", "), true
+	}
+	var infoEntries strings.Builder
+	for _, pair := range [4][2]string{
+		{"title", "Title"},
+		{"author", "Author"},
+		{"subject", "Subject"},
+		{"keyword", "Keywords"},
+	} {
+		if val, ok := allMeta(pair[0]); ok {
+			fmt.Fprintf(&infoEntries, "/%s %s ", pair[1], pdfTextString(val))
+		}
+	}
+	if date, ok := doc.MetaValue("date"); ok {
+		fmt.Fprintf(&infoEntries, "/CreationDate (%s) ", pdfDate(date))
+	}
+	objs.setString(infoObj, fmt.Sprintf("<< %s/Producer (pmd) >>", infoEntries.String()))
+
+	return objs.finish(catalog, infoObj), nil
 }
