@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,15 +138,20 @@ func TestZlibRoundTrip(t *testing.T) {
 	}
 }
 
-func TestJPEGSize(t *testing.T) {
+func TestJPEGInfoAndSize(t *testing.T) {
 	// SOI, APP0 segment, fill bytes, then SOF2 (progressive) frame header.
 	jpeg := []byte{
 		0xff, 0xd8,
 		0xff, 0xe0, 0x00, 0x04, 0x01, 0x02,
 		0xff, 0xff, 0xc2, 0x00, 0x0b, 0x08,
 		0x00, 0x60, 0x01, 0x40,
+		0x01, 0x01, 0x11, 0x00,
 	}
-	w, h, ok := JPEGSize(jpeg)
+	w, h, comps, ok := JPEGInfo(jpeg)
+	if !ok || w != 320 || h != 96 || comps != 1 {
+		t.Fatalf("JPEGInfo = (%d, %d, %d, %v), want (320, 96, 1, true)", w, h, comps, ok)
+	}
+	w, h, ok = JPEGSize(jpeg)
 	if !ok || w != 320 || h != 96 {
 		t.Fatalf("JPEGSize = (%d, %d, %v), want (320, 96, true)", w, h, ok)
 	}
@@ -155,19 +162,27 @@ func TestJPEGSize(t *testing.T) {
 		0xff, 0x01,
 		0xff, 0xd0,
 		0xff, 0xc4, 0x00, 0x02, // DHT (skipped, not a frame header)
-		0xff, 0xc0, 0x00, 0x0b, 0x08,
+		0xff, 0xc0, 0x00, 0x11, 0x08,
 		0x00, 0x10, 0x00, 0x20,
+		0x03,
+		0x01, 0x22, 0x00,
+		0x02, 0x11, 0x01,
+		0x03, 0x11, 0x01,
 	}
-	w, h, ok = JPEGSize(withRST)
-	if !ok || w != 32 || h != 16 {
-		t.Fatalf("JPEGSize with standalone/DHT = (%d, %d, %v), want (32, 16, true)", w, h, ok)
+	w, h, comps, ok = JPEGInfo(withRST)
+	if !ok || w != 32 || h != 16 || comps != 3 {
+		t.Fatalf("JPEGInfo with standalone/DHT = (%d, %d, %d, %v), want (32, 16, 3, true)", w, h, comps, ok)
 	}
 
 	cases := []struct {
 		name string
 		data []byte
 	}{
-		{"truncated", jpeg[:12]},
+		{"truncated before dimensions", jpeg[:12]},
+		{"truncated before components", jpeg[:18]},
+		{"truncated before declared sof length", jpeg[:20]},
+		{"sof length below 8", []byte{0xff, 0xd8, 0xff, 0xc0, 0x00, 0x07, 0x08, 0x00, 0x10, 0x00, 0x20}},
+		{"sof length past eof", []byte{0xff, 0xd8, 0xff, 0xc0, 0x00, 0x20, 0x08, 0x00, 0x10, 0x00, 0x20, 0x01}},
 		{"sos before sof", []byte{0xff, 0xd8, 0xff, 0xda, 0x00, 0x02}},
 		{"eoi before sof", []byte{0xff, 0xd8, 0xff, 0xd9}},
 		{"not jpeg", []byte("GIF89a")},
@@ -175,8 +190,11 @@ func TestJPEGSize(t *testing.T) {
 		{"length past eof", []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x20, 0x00}},
 	}
 	for _, tc := range cases {
+		if w, h, comps, ok := JPEGInfo(tc.data); ok {
+			t.Errorf("%s: JPEGInfo got (%d, %d, %d, true), want ok=false", tc.name, w, h, comps)
+		}
 		if w, h, ok := JPEGSize(tc.data); ok {
-			t.Errorf("%s: got (%d, %d, true), want ok=false", tc.name, w, h)
+			t.Errorf("%s: JPEGSize got (%d, %d, true), want ok=false", tc.name, w, h)
 		}
 	}
 }
@@ -513,5 +531,131 @@ func TestUnpackPNGErrors(t *testing.T) {
 	// Non-PNG signature.
 	if _, err := UnpackPNG([]byte("not a png at all and long enough to pass len check")); err == nil {
 		t.Error("expected error for invalid signature")
+	}
+}
+
+func TestDecompressZlibMax(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 1<<20) // 1 MiB highly compressible bomb
+	packed := CompressZlib(payload)
+
+	if _, err := DecompressZlibMax(packed, 1024); !errors.Is(err, ErrDecompressedTooLarge) {
+		t.Fatalf("expected ErrDecompressedTooLarge for 1 MiB bomb with 1 KiB limit, got %v", err)
+	}
+	if _, err := DecompressZlibMax(packed, int64(len(payload))-1); !errors.Is(err, ErrDecompressedTooLarge) {
+		t.Fatalf("expected ErrDecompressedTooLarge at len-1, got %v", err)
+	}
+	got, err := DecompressZlibMax(packed, int64(len(payload)))
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("exact boundary DecompressZlibMax failed: err=%v len=%d", err, len(got))
+	}
+	for _, badLimit := range []int64{-1, math.MaxInt64} {
+		if _, err := DecompressZlibMax(packed, badLimit); !errors.Is(err, ErrDecompressedTooLarge) {
+			t.Errorf("limit %d: expected ErrDecompressedTooLarge, got %v", badLimit, err)
+		}
+	}
+	// Corrupted Adler-32 checksum at exact length boundary must still fail.
+	corrupt := slices.Clone(packed)
+	corrupt[len(corrupt)-1] ^= 0xff
+	if _, err := DecompressZlibMax(corrupt, int64(len(payload))); err == nil {
+		t.Fatal("expected checksum error for corrupt stream at exact limit")
+	}
+}
+
+func buildTestPNG(width, height uint32, depth, colorType byte, extraChunks ...[]byte) []byte {
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], width)
+	binary.BigEndian.PutUint32(ihdr[4:8], height)
+	ihdr[8] = depth
+	ihdr[9] = colorType
+
+	var buf bytes.Buffer
+	buf.Write(pngSignature[:])
+	buf.Write(makePNGChunk("IHDR", ihdr))
+	for _, ch := range extraChunks {
+		buf.Write(ch)
+	}
+	return buf.Bytes()
+}
+
+func TestPNGValidationBoundsAndChunks(t *testing.T) {
+	// 31-bit wraparound and zero dimensions rejected by both PNGSize and UnpackPNG.
+	for _, dims := range [][2]uint32{
+		{0, 10},
+		{10, 0},
+		{0x80000000, 2},
+		{2, 0x80000000},
+		{0xffffffff, 0xffffffff},
+		{65536, 65536}, // 4B pixels -> exceeds MaxDecompressedBytes
+	} {
+		png := buildTestPNG(dims[0], dims[1], 8, 6,
+			makePNGChunk("IDAT", CompressZlib([]byte{0})),
+			makePNGChunk("IEND", nil),
+		)
+		if dims[0] == 0 || dims[1] == 0 || dims[0] > 0x7fffffff || dims[1] > 0x7fffffff {
+			if _, _, ok := PNGSize(png); ok {
+				t.Errorf("PNGSize(%dx%d) = ok, want false", dims[0], dims[1])
+			}
+		}
+		if _, err := UnpackPNG(png); err == nil {
+			t.Errorf("UnpackPNG(%dx%d) succeeded, want error", dims[0], dims[1])
+		}
+	}
+
+	// PLTE chunk validation (empty, non-multiple of 3, > 768 bytes).
+	validIDAT := makePNGChunk("IDAT", CompressZlib([]byte{0, 0}))
+	iend := makePNGChunk("IEND", nil)
+	for _, tc := range []struct {
+		name string
+		plte []byte
+	}{
+		{"empty", nil},
+		{"not multiple of 3", make([]byte, 4)},
+		{"too large (771 bytes)", make([]byte, 771)},
+	} {
+		png := buildTestPNG(1, 1, 8, 3, makePNGChunk("PLTE", tc.plte), validIDAT, iend)
+		if _, err := UnpackPNG(png); err == nil {
+			t.Errorf("PLTE %s: expected error, got nil", tc.name)
+		}
+	}
+
+	// Missing IEND, non-empty IEND, and trailing garbage after IEND.
+	noIEND := buildTestPNG(1, 1, 8, 0, validIDAT)
+	if _, err := UnpackPNG(noIEND); err == nil {
+		t.Error("missing IEND: expected error, got nil")
+	}
+	nonEmptyIEND := buildTestPNG(1, 1, 8, 0, validIDAT, makePNGChunk("IEND", []byte{1}))
+	if _, err := UnpackPNG(nonEmptyIEND); err == nil {
+		t.Error("non-empty IEND: expected error, got nil")
+	}
+	trailing := append(buildTestPNG(1, 1, 8, 0, validIDAT, iend), 0x00)
+	if _, err := UnpackPNG(trailing); err == nil {
+		t.Error("trailing bytes after IEND: expected error, got nil")
+	}
+
+	// Malformed tRNS chunks across grayscale (0), RGB (2), and indexed (3).
+	rgbIDAT := makePNGChunk("IDAT", CompressZlib([]byte{0, 1, 2, 3}))
+	plte2 := makePNGChunk("PLTE", []byte{0, 0, 0, 255, 255, 255})
+	trnsCases := []struct {
+		name string
+		png  []byte
+	}{
+		{"gray empty tRNS", buildTestPNG(1, 1, 8, 0, makePNGChunk("tRNS", nil), validIDAT, iend)},
+		{"gray truncated tRNS", buildTestPNG(1, 1, 8, 0, makePNGChunk("tRNS", []byte{0}), validIDAT, iend)},
+		{"gray oversized tRNS", buildTestPNG(1, 1, 8, 0, makePNGChunk("tRNS", []byte{0, 1, 2}), validIDAT, iend)},
+		{"rgb truncated tRNS", buildTestPNG(1, 1, 8, 2, makePNGChunk("tRNS", []byte{0, 1, 2, 3}), rgbIDAT, iend)},
+		{"rgb oversized tRNS", buildTestPNG(1, 1, 8, 2, makePNGChunk("tRNS", make([]byte, 8)), rgbIDAT, iend)},
+		{"indexed tRNS exceeds palette", buildTestPNG(1, 1, 8, 3, plte2, makePNGChunk("tRNS", []byte{0, 128, 255}), validIDAT, iend)},
+	}
+	for _, tc := range trnsCases {
+		if _, err := UnpackPNG(tc.png); err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+		}
+	}
+
+	// Valid indexed PNG with exact-length PLTE (768 bytes) succeeds.
+	maxPLTE := make([]byte, 768)
+	okMax := buildTestPNG(1, 1, 8, 3, makePNGChunk("PLTE", maxPLTE), validIDAT, iend)
+	if _, err := UnpackPNG(okMax); err != nil {
+		t.Fatalf("valid 768-byte PLTE failed: %v", err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 )
 
@@ -61,6 +62,9 @@ func PNGSize(data []byte) (width, height uint32, ok bool) {
 	}
 	width = binary.BigEndian.Uint32(data[16:20])
 	height = binary.BigEndian.Uint32(data[20:24])
+	if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff {
+		return 0, 0, false
+	}
 	return width, height, true
 }
 
@@ -85,7 +89,11 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 	filterMethod := header[11]
 	interlace := header[12]
 
-	if width == 0 || height == 0 || compression != 0 || filterMethod != 0 || interlace > 1 {
+	if width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff ||
+		compression != 0 || filterMethod != 0 || interlace > 1 {
+		return nil, ErrInvalidPNG
+	}
+	if uint64(width)*uint64(height) > MaxDecompressedBytes {
 		return nil, ErrInvalidPNG
 	}
 	channels, ok := pngChannels(colorType, depth)
@@ -96,7 +104,9 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 	var (
 		palette      []byte
 		transparency []byte
+		hasTRNS      bool
 		idat         []byte
+		sawIEND      bool
 	)
 	at := 8
 	for at+4 <= len(data) {
@@ -108,16 +118,27 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 		content := data[at+8 : at+8+int(length)]
 		switch chunkType {
 		case "PLTE":
+			if len(content) == 0 || len(content)%3 != 0 || len(content) > 768 {
+				return nil, ErrInvalidPNG
+			}
 			palette = content
 		case "tRNS":
 			transparency = content
+			hasTRNS = true
 		case "IDAT":
 			idat = append(idat, content...)
 		}
 		at += 12 + int(length)
 		if chunkType == "IEND" {
+			if length != 0 {
+				return nil, ErrInvalidPNG
+			}
+			sawIEND = true
 			break
 		}
+	}
+	if !sawIEND || at != len(data) {
+		return nil, ErrInvalidPNG
 	}
 
 	var (
@@ -135,7 +156,7 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 		colorSpace = "/DeviceRGB"
 		colors = 3
 	case 3:
-		if len(palette) < 3 || len(palette)%3 != 0 {
+		if len(palette) < 3 || len(palette)%3 != 0 || len(palette) > 768 {
 			return nil, ErrInvalidPNG
 		}
 		outPalette = slices.Clone(palette)
@@ -145,17 +166,33 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 	}
 
 	switch colorType {
-	case 0, 2:
-		if len(transparency) >= colors*2 {
+	case 0:
+		if hasTRNS {
+			if len(transparency) != 2 {
+				return nil, ErrInvalidPNG
+			}
 			mask := uint32((1 << depth) - 1)
-			colorKey = make([]uint32, colors)
-			for i := range colors {
+			colorKey = []uint32{uint32(binary.BigEndian.Uint16(transparency[0:2])) & mask}
+		}
+	case 2:
+		if hasTRNS {
+			if len(transparency) != 6 {
+				return nil, ErrInvalidPNG
+			}
+			mask := uint32((1 << depth) - 1)
+			colorKey = make([]uint32, 3)
+			for i := range 3 {
 				colorKey[i] = uint32(binary.BigEndian.Uint16(transparency[2*i:2*i+2])) & mask
 			}
 		}
 	case 3:
-		if len(transparency) > 0 {
-			paletteAlpha = transparency
+		if hasTRNS {
+			if len(transparency) > len(palette)/3 {
+				return nil, ErrInvalidPNG
+			}
+			if len(transparency) > 0 {
+				paletteAlpha = transparency
+			}
 		}
 	}
 
@@ -259,18 +296,76 @@ func pngChannels(colorType, depth uint8) (int, bool) {
 	return 0, false
 }
 
+func checkedMulAdd64(a, b, add uint64) (uint64, bool) {
+	hi, prod := bits.Mul64(a, b)
+	if hi != 0 {
+		return 0, false
+	}
+	sum, carry := bits.Add64(prod, add, 0)
+	if carry != 0 {
+		return 0, false
+	}
+	return sum, true
+}
+
+func pngRowBytes(pixels uint64, bitsPerPixel int) (uint64, bool) {
+	totalBits, ok := checkedMulAdd64(pixels, uint64(bitsPerPixel), 7)
+	if !ok {
+		return 0, false
+	}
+	return totalBits / 8, true
+}
+
+func expectedPNGRawSize(width, height uint32, bitsPerPixel int, interlaced bool) (uint64, bool) {
+	w, h := uint64(width), uint64(height)
+	passes := singlePass[:]
+	if interlaced {
+		passes = adam7Passes[:]
+	}
+	var total uint64
+	for _, p := range passes {
+		x0, y0, dx, dy := uint64(p.x0), uint64(p.y0), uint64(p.dx), uint64(p.dy)
+		if w <= x0 || h <= y0 {
+			continue
+		}
+		across := (w-x0-1)/dx + 1
+		rows := (h-y0-1)/dy + 1
+		rowLen, ok := pngRowBytes(across, bitsPerPixel)
+		if !ok || rowLen == 0 {
+			return 0, false
+		}
+		perRow, carry := bits.Add64(rowLen, 1, 0)
+		if carry != 0 {
+			return 0, false
+		}
+		passBytes, ok := checkedMulAdd64(perRow, rows, total)
+		if !ok {
+			return 0, false
+		}
+		total = passBytes
+	}
+	return total, true
+}
+
 func decodePNGRows(idat []byte, width, height, channels, depth int, interlaced bool) ([]byte, error) {
-	packed, err := DecompressZlib(idat)
+	bitsPerPixel := channels * depth
+	expected, ok := expectedPNGRawSize(uint32(width), uint32(height), bitsPerPixel, interlaced)
+	if !ok || expected > MaxDecompressedBytes {
+		return nil, ErrInvalidPNG
+	}
+	stride, ok := pngRowBytes(uint64(width), bitsPerPixel)
+	if !ok || stride == 0 {
+		return nil, ErrInvalidPNG
+	}
+	hi, totalSize := bits.Mul64(stride, uint64(height))
+	if hi != 0 || totalSize > MaxDecompressedBytes {
+		return nil, ErrInvalidPNG
+	}
+	packed, err := DecompressZlibMax(idat, int64(expected))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidPNG, err)
 	}
-	bitsPerPixel := channels * depth
-	rowBytes := func(pixels int) uint64 {
-		return (uint64(pixels)*uint64(bitsPerPixel) + 7) / 8
-	}
-	stride := rowBytes(width)
-	totalSize := stride * uint64(height)
-	if stride == 0 || totalSize > uint64(len(packed)) {
+	if uint64(len(packed)) != expected {
 		return nil, ErrInvalidPNG
 	}
 
@@ -289,7 +384,8 @@ func decodePNGRows(idat []byte, width, height, channels, depth int, interlaced b
 			continue
 		}
 		across := (width - p.x0 + p.dx - 1) / p.dx
-		length := int(rowBytes(across))
+		rowLen, _ := pngRowBytes(uint64(across), bitsPerPixel)
+		length := int(rowLen)
 		above := make([]byte, length)
 		row := make([]byte, length)
 		for y := p.y0; y < height; y += p.dy {
