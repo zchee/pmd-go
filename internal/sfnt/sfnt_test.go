@@ -183,9 +183,6 @@ func TestParseFixturesAndMetrics(t *testing.T) {
 			if !tc.italic && (angle != 0 || flags&64 != 0) {
 				t.Fatalf("expected upright angle and no flag 64, got angle=%d flags=%d", angle, flags)
 			}
-			if stemV := f.StemV(); stemV != 80 {
-				t.Fatalf("StemV = %d, want 80", stemV)
-			}
 			t.Logf("%s: glyphs=%d asc=%d desc=%d angle=%d flags=%d bbox=%v",
 				tc.file, ng, asc, desc, angle, flags, bbox)
 		})

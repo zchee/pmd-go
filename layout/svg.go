@@ -29,19 +29,19 @@ func (r *Result) PageSVG(index int) string {
 	outlines := make(map[outlineKey]string)
 	var keys []outlineKey
 	var faces []*font.Face
-	if r.Fonts != nil {
-		faces = make([]*font.Face, len(r.Fonts.Faces))
+	if r.fonts != nil {
+		faces = make([]*font.Face, len(r.fonts.Faces))
 	}
 	for i := range items {
 		if items[i].Kind != ItemText {
 			continue
 		}
 		run := &items[i].Run
-		if r.Fonts.Faces[run.Face].UnitsPerEm == 0 {
+		if r.fonts.Faces[run.Face].UnitsPerEm == 0 {
 			continue
 		}
 		if faces[run.Face] == nil {
-			faces[run.Face] = font.NewFace(r.Fonts.Faces[run.Face].Font)
+			faces[run.Face] = font.NewFace(r.fonts.Faces[run.Face].font)
 		}
 		ff := faces[run.Face]
 		for _, g := range run.Glyphs {
@@ -81,7 +81,7 @@ func (r *Result) PageSVG(index int) string {
 			)
 		case ItemText:
 			run := &it.Run
-			upem := r.Fonts.Faces[run.Face].UnitsPerEm
+			upem := r.fonts.Faces[run.Face].UnitsPerEm
 			if upem == 0 {
 				continue
 			}

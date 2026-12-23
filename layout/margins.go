@@ -22,7 +22,7 @@ type pageNumber struct {
 func paintMargins(
 	doc *parser.Document,
 	sheet *style.Stylesheet,
-	fonts *Fonts,
+	fonts *fonts,
 	sh *shaper,
 	page style.Page,
 	numbers []pageNumber,

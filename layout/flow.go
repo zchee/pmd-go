@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/zchee/pmd-go/internal/num128"
 	"github.com/zchee/pmd-go/parser"
 	"github.com/zchee/pmd-go/style"
 )
@@ -238,7 +239,7 @@ func optUnits(p *Units) Units {
 // flow lays out the document body into a continuous sequence of rows.
 type flow struct {
 	doc      *parser.Document
-	fonts    *Fonts
+	fonts    *fonts
 	cascade  *style.Cascade
 	stack    []style.Element
 	shaper   *shaper
@@ -281,7 +282,7 @@ type refWanted struct {
 	line int
 }
 
-func newFlow(doc *parser.Document, fonts *Fonts, cascade *style.Cascade, sh *shaper, refs map[string]string) *flow {
+func newFlow(doc *parser.Document, fonts *fonts, cascade *style.Cascade, sh *shaper, refs map[string]string) *flow {
 	notes := make(map[int][]note)
 	for i, c := range doc.CommentList() {
 		if atLine, ok := c.AtLine(); ok {
@@ -1592,34 +1593,6 @@ func (f *flow) grid(line int, st *style.Style, a area, headerRows int, grid []gr
 	})
 }
 
-func mulDivTrunc128(space, weight int64, total *big.Int) int64 {
-	if space == 0 || weight == 0 {
-		return 0
-	}
-	if total.IsInt64() {
-		tot := total.Int64()
-		if tot > 0 {
-			neg := (space < 0) != (weight < 0)
-			ua, ub := uint64(space), uint64(weight)
-			if space < 0 {
-				ua = -ua
-			}
-			if weight < 0 {
-				ub = -ub
-			}
-			hi, lo := bits.Mul64(ua, ub)
-			q, _ := bits.Div64(hi, lo, uint64(tot))
-			if neg {
-				return -int64(q)
-			}
-			return int64(q)
-		}
-	}
-	num := new(big.Int).Mul(big.NewInt(space), big.NewInt(weight))
-	q := new(big.Int).Quo(num, total)
-	return q.Int64()
-}
-
 // columnWidths resolves column widths from each column's min and max widths.
 func columnWidths(minW, maxW []Units, limit Units, fill bool) ([]Units, bool) {
 	share := func(base, weights []Units, space Units) []Units {
@@ -1633,7 +1606,12 @@ func columnWidths(minW, maxW []Units, limit Units, fill bool) ([]Units, bool) {
 		for i := range base {
 			var part Units
 			if total.Sign() > 0 {
-				part = mulDivTrunc128(space, weights[i], total)
+				if total.IsInt64() {
+					part = num128.MulDivTrunc(space, weights[i], total.Int64())
+				} else {
+					num := new(big.Int).Mul(big.NewInt(space), big.NewInt(weights[i]))
+					part = new(big.Int).Quo(num, total).Int64()
+				}
 			} else {
 				part = space / count
 			}

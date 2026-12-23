@@ -49,20 +49,20 @@ func TestLoadBundledFonts(t *testing.T) {
 		doc.Assets = append(doc.Assets, fontAsset(id, "font/ttf", mustReadFont(t, name)))
 	}
 
-	fonts, err := LoadFontsFromAssets(doc, ids, 10)
+	loadedFonts, err := loadFontsFromAssets(doc, ids, 10)
 	if err != nil {
-		t.Fatalf("LoadFontsFromAssets: %v", err)
+		t.Fatalf("loadFontsFromAssets: %v", err)
 	}
-	if len(fonts.Faces) != len(files) {
-		t.Fatalf("got %d faces, want %d", len(fonts.Faces), len(files))
+	if len(loadedFonts.Faces) != len(files) {
+		t.Fatalf("got %d faces, want %d", len(loadedFonts.Faces), len(files))
 	}
-	for i := range fonts.Faces {
-		f := &fonts.Faces[i]
+	for i := range loadedFonts.Faces {
+		f := &loadedFonts.Faces[i]
 		if f.Asset != ids[i] {
 			t.Errorf("face[%d].Asset = %q, want %q", i, f.Asset, ids[i])
 		}
-		if f.Font == nil {
-			t.Errorf("face[%d].Font is nil", i)
+		if f.font == nil {
+			t.Errorf("face[%d].font is nil", i)
 		}
 		if f.UnitsPerEm <= 0 {
 			t.Errorf("face[%d].UnitsPerEm = %d, want > 0", i, f.UnitsPerEm)
@@ -79,8 +79,8 @@ func TestLoadBundledFonts(t *testing.T) {
 		if f.StrikeThick <= 0 {
 			t.Errorf("face[%d].StrikeThick = %d, want > 0", i, f.StrikeThick)
 		}
-		if len(f.RawBytes) == 0 {
-			t.Errorf("face[%d].RawBytes is empty", i)
+		if len(f.rawBytes) == 0 {
+			t.Errorf("face[%d].rawBytes is empty", i)
 		}
 	}
 }
@@ -342,7 +342,7 @@ func TestLoadFontValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			doc := &parser.Document{Assets: tc.assets}
-			_, err := LoadFontsFromAssets(doc, []string{tc.reqID}, 42)
+			_, err := loadFontsFromAssets(doc, []string{tc.reqID}, 42)
 			if err == nil {
 				t.Fatalf("expected error %q, got nil", tc.wantCode)
 			}
@@ -370,9 +370,9 @@ func TestCandidatesAndForChar(t *testing.T) {
 			fontAsset("mono", "font/ttf", mustReadFont(t, "mono-regular.ttf")),
 		},
 	}
-	fonts, err := LoadFontsFromAssets(doc, []string{"serif", "mono"}, 1)
+	fonts, err := loadFontsFromAssets(doc, []string{"serif", "mono"}, 1)
 	if err != nil {
-		t.Fatalf("LoadFontsFromAssets: %v", err)
+		t.Fatalf("loadFontsFromAssets: %v", err)
 	}
 	fonts.Faces[0].Family = "Serif"
 	fonts.Faces[1].Family = "Mono"
@@ -424,11 +424,11 @@ func TestPageSVG(t *testing.T) {
 			fontAsset("serif", "font/ttf", mustReadFont(t, "serif-regular.ttf")),
 		},
 	}
-	fonts, err := LoadFontsFromAssets(doc, []string{"serif"}, 1)
+	loadedFonts, err := loadFontsFromAssets(doc, []string{"serif"}, 1)
 	if err != nil {
-		t.Fatalf("LoadFontsFromAssets: %v", err)
+		t.Fatalf("loadFontsFromAssets: %v", err)
 	}
-	gidA, ok := fonts.Faces[0].Font.NominalGlyph('A')
+	gidA, ok := loadedFonts.Faces[0].font.NominalGlyph('A')
 	if !ok {
 		t.Fatalf("serif font missing glyph 'A'")
 	}
@@ -436,7 +436,7 @@ func TestPageSVG(t *testing.T) {
 
 	res := &Result{
 		Page:  Page{Width: 612000, Height: 792000},
-		Fonts: fonts,
+		fonts: loadedFonts,
 		Images: []Image{
 			{ID: "logo", MediaType: "image/png", Bytes: imgBytes, Width: 10000, Height: 5000},
 		},
@@ -502,26 +502,26 @@ func TestPageSVGEdgeCases(t *testing.T) {
 			fontAsset("serif", "font/ttf", mustReadFont(t, "serif-regular.ttf")),
 		},
 	}
-	fonts, err := LoadFontsFromAssets(doc, []string{"serif"}, 1)
+	loadedFonts, err := loadFontsFromAssets(doc, []string{"serif"}, 1)
 	if err != nil {
-		t.Fatalf("LoadFontsFromAssets: %v", err)
+		t.Fatalf("loadFontsFromAssets: %v", err)
 	}
-	gidA, ok := fonts.Faces[0].Font.NominalGlyph('A')
+	gidA, ok := loadedFonts.Faces[0].font.NominalGlyph('A')
 	if !ok {
 		t.Fatal("serif font missing glyph 'A'")
 	}
 
 	// UnitsPerEm == 0 must skip drawing without panic or Inf/NaN.
-	zeroFonts := &Fonts{
-		Faces: []Face{{
+	zeroFonts := &fonts{
+		Faces: []face{{
 			Asset:      "zero",
-			Font:       fonts.Faces[0].Font,
+			font:       loadedFonts.Faces[0].font,
 			UnitsPerEm: 0,
 		}},
 	}
 	resZero := &Result{
 		Page:  Page{Width: 100000, Height: 100000},
-		Fonts: zeroFonts,
+		fonts: zeroFonts,
 		Pages: [][]Item{{
 			{
 				Kind: ItemText,
@@ -544,7 +544,7 @@ func TestPageSVGEdgeCases(t *testing.T) {
 	// image MediaType must be XML-escaped.
 	resEdge := &Result{
 		Page:  Page{Width: 100000, Height: 100000},
-		Fonts: fonts,
+		fonts: loadedFonts,
 		Images: []Image{{
 			ID:        "img",
 			MediaType: `image/svg+xml" onload="x&<y'>`,

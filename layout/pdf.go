@@ -2,10 +2,8 @@ package layout
 
 import (
 	"bytes"
-	"compress/zlib"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"slices"
 	"strconv"
@@ -23,29 +21,6 @@ import (
 // pdfPack caps how many non-stream objects share one compressed ObjStm so a
 // reader looking up a single object does not decompress the entire file.
 const pdfPack = 200
-
-// maxUnpackStreamBytes bounds zlib decompression in Unpack so malformed PDF
-// streams cannot exhaust memory.
-const maxUnpackStreamBytes = 256 << 20
-
-func decompressZlibBounded(data []byte, limit int64) ([]byte, error) {
-	zr, err := zlib.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	out, readErr := io.ReadAll(io.LimitReader(zr, limit+1))
-	closeErr := zr.Close()
-	if readErr != nil {
-		return nil, readErr
-	}
-	if int64(len(out)) > limit {
-		return nil, errors.New("zlib stream exceeds size limit")
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	return out, nil
-}
 
 func pdfNotImplemented(what string) *parser.Error {
 	return parser.NewError(0, "not-implemented", "PDF export: "+what)
@@ -325,7 +300,7 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 		}
 		dataStart := dictEnd + len(" >>\nstream\n")
 		dataEnd := len(body) - len("\nendstream")
-		inflated, err := decompressZlibBounded(body[dataStart:dataEnd], maxUnpackStreamBytes)
+		inflated, err := flatepng.DecompressZlibMax(body[dataStart:dataEnd], flatepng.MaxDecompressedBytes)
 		if err != nil {
 			return "", nil, false
 		}
@@ -882,46 +857,6 @@ func writeFont(objs *pdfObjects, font *fontUse, asset string) int {
 	))
 }
 
-func jpegComponents(data []byte) (byte, bool) {
-	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
-		return 0, false
-	}
-	at := 2
-	for {
-		if at >= len(data) || data[at] != 0xff {
-			return 0, false
-		}
-		for at+1 < len(data) && data[at+1] == 0xff {
-			at++
-		}
-		if at+1 >= len(data) {
-			return 0, false
-		}
-		marker := data[at+1]
-		at += 2
-		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) {
-			continue
-		}
-		if marker == 0xd9 || marker == 0xda {
-			return 0, false
-		}
-		if at+2 > len(data) {
-			return 0, false
-		}
-		length, ok := sfnt.U16At(data, at)
-		if !ok || int(length) < 2 || int(length) > len(data)-at {
-			return 0, false
-		}
-		if marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc {
-			if at+7 >= len(data) {
-				return 0, false
-			}
-			return data[at+7], true
-		}
-		at += int(length)
-	}
-}
-
 func readDrawing(img *Image) (*svgdraw.Drawing, *parser.Error) {
 	bad := func(why string) *parser.Error {
 		return parser.NewError(0, "bad-image", fmt.Sprintf("asset `%s` cannot be read: %s", img.ID, why))
@@ -962,7 +897,7 @@ func writeImage(objs *pdfObjects, img *Image) (int, *parser.Error) {
 	}
 	switch img.MediaType {
 	case "image/jpeg":
-		components, ok := jpegComponents(img.Bytes)
+		jpgW, jpgH, components, ok := flatepng.JPEGInfo(img.Bytes)
 		if !ok {
 			return 0, bad()
 		}
@@ -979,9 +914,7 @@ func writeImage(objs *pdfObjects, img *Image) (int, *parser.Error) {
 		}
 		width, height := img.Width/750, img.Height/750
 		if width == 0 || height == 0 {
-			if w, h, ok := flatepng.JPEGSize(img.Bytes); ok {
-				width, height = int64(w), int64(h)
-			}
+			width, height = int64(jpgW), int64(jpgH)
 		}
 		if width <= 0 || height <= 0 {
 			return 0, bad()
@@ -1695,18 +1628,18 @@ func linkAction(target string) (string, bool) {
 // PDF writes the laid-out document as a PDF 1.7 file using metadata, assets,
 // headings, form fields, and comments from doc.
 func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
-	var faces []Face
-	if r.Fonts != nil {
-		faces = r.Fonts.Faces
+	var faces []face
+	if r.fonts != nil {
+		faces = r.fonts.Faces
 	}
 	fonts := make([]*fontUse, 0, len(faces))
 	for i := range faces {
-		face := &faces[i]
-		raw := face.RawBytes
+		fc := &faces[i]
+		raw := fc.rawBytes
 		if len(raw) == 0 {
-			asset, ok := doc.AssetByID(face.Asset)
+			asset, ok := doc.AssetByID(fc.Asset)
 			if !ok {
-				return nil, parser.NewError(0, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", face.Asset))
+				return nil, parser.NewError(0, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", fc.Asset))
 			}
 			var err error
 			raw, err = asset.Bytes()
@@ -1714,12 +1647,12 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 				return nil, err
 			}
 		}
-		fu, ferr := readFontUse(raw, face.Asset)
+		fu, ferr := readFontUse(raw, fc.Asset)
 		if ferr != nil {
 			return nil, ferr
 		}
-		if face.Font != nil {
-			if gid, ok := face.Font.NominalGlyph(' '); ok && gid <= 0xffff {
+		if fc.font != nil {
+			if gid, ok := fc.font.NominalGlyph(' '); ok && gid <= 0xffff {
 				fu.space = uint16(gid)
 				fu.hasSpace = true
 			}

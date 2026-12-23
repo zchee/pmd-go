@@ -29,14 +29,14 @@ var (
 	colorBitmapTables = [...]opentype.Tag{tagCOLR, tagCPAL, tagCBDT, tagCBLC, tagSbix, tagSVG}
 )
 
-// Face is one embedded font face with the metrics layout needs in font units.
-type Face struct {
+// face is one embedded font face with the metrics layout needs in font units.
+type face struct {
 	Asset          string
 	Family         string
 	Weight         uint16
 	Italic         bool
-	Font           *font.Font
-	RawBytes       []byte
+	font           *font.Font
+	rawBytes       []byte
 	UnitsPerEm     int64
 	Ascent         int64
 	Descent        int64
@@ -46,87 +46,87 @@ type Face struct {
 	StrikeThick    int64
 }
 
-// Fonts holds the faces embedded by a document in declaration order.
-type Fonts struct {
-	Faces []Face
+// fonts holds the faces embedded by a document in declaration order.
+type fonts struct {
+	Faces []face
 }
 
-// LoadFontsFromAssets loads font faces named by asset IDs. line is the 1-based
+// loadFontsFromAssets loads font faces named by asset IDs. line is the 1-based
 // line number of the first asset ID in the document.
-func LoadFontsFromAssets(doc *parser.Document, assets []string, line int) (*Fonts, error) {
-	faces := make([]Face, 0, len(assets))
+func loadFontsFromAssets(doc *parser.Document, assets []string, line int) (*fonts, error) {
+	faces := make([]face, 0, len(assets))
 	for i, id := range assets {
-		face, err := loadFace(doc, id, line+i)
+		f, err := loadFace(doc, id, line+i)
 		if err != nil {
 			return nil, err
 		}
-		faces = append(faces, face)
+		faces = append(faces, f)
 	}
-	return &Fonts{Faces: faces}, nil
+	return &fonts{Faces: faces}, nil
 }
 
 // loadFace reads and validates the font face held by asset id. line is where
 // the document references the asset.
-func loadFace(doc *parser.Document, id string, line int) (Face, error) {
+func loadFace(doc *parser.Document, id string, line int) (face, error) {
 	bad := func(msg string) *parser.Error {
 		return parser.NewError(line, "bad-font", msg)
 	}
 	asset, ok := doc.AssetByID(id)
 	if !ok {
-		return Face{}, parser.NewError(line, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", id))
+		return face{}, parser.NewError(line, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", id))
 	}
 	if asset.MediaType != "font/ttf" && asset.MediaType != "font/otf" {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is `%s`, not `font/ttf` or `font/otf`", asset.ID, asset.MediaType))
+		return face{}, bad(fmt.Sprintf("asset `%s` is `%s`, not `font/ttf` or `font/otf`", asset.ID, asset.MediaType))
 	}
 	raw, err := asset.Bytes()
 	if err != nil {
-		return Face{}, err
+		return face{}, err
 	}
 	if len(raw) < 12 {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	switch string(raw[:4]) {
 	case "\x00\x01\x00\x00", "true", "OTTO":
 	default:
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	loader, err := opentype.NewLoader(bytes.NewReader(raw))
 	if err != nil {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	for _, tag := range variableTables {
 		if loader.HasTable(tag) {
-			return Face{}, bad(fmt.Sprintf("asset `%s` is a variable font; embed one fixed style", asset.ID))
+			return face{}, bad(fmt.Sprintf("asset `%s` is a variable font; embed one fixed style", asset.ID))
 		}
 	}
 	for _, tag := range colorBitmapTables {
 		if loader.HasTable(tag) {
-			return Face{}, bad(fmt.Sprintf("asset `%s` is a colour or bitmap font, which this version does not support", asset.ID))
+			return face{}, bad(fmt.Sprintf("asset `%s` is a colour or bitmap font, which this version does not support", asset.ID))
 		}
 	}
 	if !loader.HasTable(tagGlyf) && !loader.HasTable(tagCFF) {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	rawHhea, err := loader.RawTable(tagHhea)
 	if err != nil {
-		return Face{}, bad(fmt.Sprintf("asset `%s` has no `hhea` table", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` has no `hhea` table", asset.ID))
 	}
 	hhea, _, err := tables.ParseHhea(rawHhea)
 	if err != nil {
-		return Face{}, bad(fmt.Sprintf("asset `%s` has no `hhea` table", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` has no `hhea` table", asset.ID))
 	}
 	f, err := font.NewFont(loader)
 	if err != nil {
-		return Face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
+		return face{}, bad(fmt.Sprintf("asset `%s` is not a font this version can read", asset.ID))
 	}
 	ff := font.NewFace(f)
 
-	return Face{
+	return face{
 		Asset:          id,
 		Weight:         400,
 		Italic:         false,
-		Font:           f,
-		RawBytes:       raw,
+		font:           f,
+		rawBytes:       raw,
 		UnitsPerEm:     int64(f.Upem()),
 		Ascent:         int64(hhea.Ascender),
 		Descent:        -int64(hhea.Descender),
@@ -139,11 +139,11 @@ func loadFace(doc *parser.Document, id string, line int) (Face, error) {
 
 // Primary returns the index of the first embedded face matching family,
 // weight, and italic without allocating.
-func (f *Fonts) Primary(family []string, weight uint16, italic bool) (int, bool) {
+func (f *fonts) Primary(family []string, weight uint16, italic bool) (int, bool) {
 	for _, name := range family {
 		for i := range f.Faces {
-			face := &f.Faces[i]
-			if face.Family == name && face.Weight == weight && face.Italic == italic {
+			fc := &f.Faces[i]
+			if fc.Family == name && fc.Weight == weight && fc.Italic == italic {
 				return i, true
 			}
 		}
@@ -153,12 +153,12 @@ func (f *Fonts) Primary(family []string, weight uint16, italic bool) (int, bool)
 
 // Candidates returns the indices of faces matching family, weight, and italic
 // exactly, one per listed family, in order of preference.
-func (f *Fonts) Candidates(family []string, weight uint16, italic bool) []int {
+func (f *fonts) Candidates(family []string, weight uint16, italic bool) []int {
 	var out []int
 	for _, name := range family {
 		for i := range f.Faces {
-			face := &f.Faces[i]
-			if face.Family == name && face.Weight == weight && face.Italic == italic {
+			fc := &f.Faces[i]
+			if fc.Family == name && fc.Weight == weight && fc.Italic == italic {
 				out = append(out, i)
 				break
 			}
@@ -168,7 +168,7 @@ func (f *Fonts) Candidates(family []string, weight uint16, italic bool) []int {
 }
 
 // ForChar returns the index of the first candidate face containing a glyph for ch.
-func (f *Fonts) ForChar(candidates []int, family []string, weight uint16, italic bool, ch rune) (int, *parser.Error) {
+func (f *fonts) ForChar(candidates []int, family []string, weight uint16, italic bool, ch rune) (int, *parser.Error) {
 	if len(candidates) == 0 {
 		slant := ""
 		if italic {
@@ -185,7 +185,7 @@ func (f *Fonts) ForChar(candidates []int, family []string, weight uint16, italic
 		)
 	}
 	for _, idx := range candidates {
-		if _, ok := f.Faces[idx].Font.NominalGlyph(ch); ok {
+		if _, ok := f.Faces[idx].font.NominalGlyph(ch); ok {
 			return idx, nil
 		}
 	}

@@ -143,7 +143,7 @@ func writeTestPNG(t *testing.T, name string) (string, [][]byte) {
 	return string(pdf), pdfStreams(t, pdf)
 }
 
-func loadCompileFont(t *testing.T, filename string) ([]byte, Face) {
+func loadCompileFont(t *testing.T, filename string) ([]byte, face) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "compile", "fonts", filename))
 	if err != nil {
@@ -157,26 +157,26 @@ func loadCompileFont(t *testing.T, filename string) ([]byte, Face) {
 	if err != nil {
 		t.Fatalf("load font %s: %v", filename, err)
 	}
-	return raw, Face{
+	return raw, face{
 		Asset:      strings.TrimSuffix(filename, ".ttf"),
-		Font:       f,
-		RawBytes:   raw,
+		font:       f,
+		rawBytes:   raw,
 		UnitsPerEm: int64(f.Upem()),
 	}
 }
 
-func shapeWord(t *testing.T, face *Face, faceIdx int, x, baseline, size Units, color parser.RGB, word string) TextRun {
+func shapeWord(t *testing.T, fc *face, faceIdx int, x, baseline, size Units, color parser.RGB, word string) TextRun {
 	t.Helper()
-	parsed, ok := sfnt.Parse(face.RawBytes)
+	parsed, ok := sfnt.Parse(fc.rawBytes)
 	if !ok {
-		t.Fatalf("sfnt.Parse(%s) failed", face.Asset)
+		t.Fatalf("sfnt.Parse(%s) failed", fc.Asset)
 	}
 	var glyphs []Glyph
 	var pen Units
 	for byteIdx, r := range word {
-		gid, ok := face.Font.NominalGlyph(r)
+		gid, ok := fc.font.NominalGlyph(r)
 		if !ok {
-			t.Fatalf("font %s missing glyph %q (U+%04X)", face.Asset, r, r)
+			t.Fatalf("font %s missing glyph %q (U+%04X)", fc.Asset, r, r)
 		}
 		glyphs = append(glyphs, Glyph{
 			ID:      uint32(gid),
@@ -184,7 +184,7 @@ func shapeWord(t *testing.T, face *Face, faceIdx int, x, baseline, size Units, c
 			Cluster: uint32(byteIdx),
 		})
 		adv, _ := parsed.AdvanceWidth(uint16(gid))
-		pen += num128.MulDivRound(int64(adv), size, face.UnitsPerEm)
+		pen += num128.MulDivRound(int64(adv), size, fc.UnitsPerEm)
 	}
 	return TextRun{
 		X:        x,
@@ -500,8 +500,8 @@ func TestJPEGAndSVGDrawing(t *testing.T) {
 		{4, "/DeviceCMYK /Decode [1 0 1 0 1 0 1 0]"},
 	} {
 		jpg := makeSyntheticJPEG(tc.comps, 32, 16)
-		if c, ok := jpegComponents(jpg); !ok || c != tc.comps {
-			t.Fatalf("jpegComponents = (%d, %v), want %d", c, ok, tc.comps)
+		if _, _, c, ok := flatepng.JPEGInfo(jpg); !ok || c != tc.comps {
+			t.Fatalf("JPEGInfo components = (%d, %v), want %d", c, ok, tc.comps)
 		}
 		var objs pdfObjects
 		_, err := writeImage(&objs, &Image{
@@ -812,7 +812,7 @@ func TestEndToEndSyntheticPDF(t *testing.T) {
 	regBytes, regFace := loadCompileFont(t, "serif-regular.ttf")
 	boldBytes, boldFace := loadCompileFont(t, "serif-bold.ttf")
 	monoBytes, monoFace := loadCompileFont(t, "mono-regular.ttf")
-	fonts := &Fonts{Faces: []Face{regFace, boldFace, monoFace}}
+	loadedFonts := &fonts{Faces: []face{regFace, boldFace, monoFace}}
 
 	checked, unchecked := true, false
 	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="#1a4f8b" fill-opacity="0.5"/></svg>`)
@@ -998,7 +998,7 @@ func TestEndToEndSyntheticPDF(t *testing.T) {
 		Page:   Page{Width: 595_276, Height: 841_890, MarginTop: 70_000, MarginRight: 70_000, MarginBottom: 70_000, MarginLeft: 70_000},
 		Pages:  [][]Item{page1, page2},
 		Labels: []string{"1", "2"},
-		Fonts:  fonts,
+		fonts:  loadedFonts,
 		Images: images,
 	}
 
@@ -1190,7 +1190,7 @@ func TestValueWordsStopsOnMismatch(t *testing.T) {
 	}
 	res := &Result{
 		Page:  Page{Width: 595_276, Height: 841_890},
-		Fonts: &Fonts{Faces: []Face{regFace}},
+		fonts: &fonts{Faces: []face{regFace}},
 		Pages: [][]Item{{
 			{Kind: ItemField, X: 70_000, Y: 100_000, Width: 100_000, Height: 16_000, Name: "x", Size: 10_000},
 			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 180_000, 112_000, 10_000, parser.RGB{0, 0, 0}, "other")},
@@ -1320,11 +1320,11 @@ func TestZeroSizeRunAndInvalidInputs(t *testing.T) {
 		t.Fatalf("expected empty output for zero-size run, got %q", c.out.String())
 	}
 
-	// Reuses face.RawBytes even when doc.Assets does not contain the font.
+	// Reuses face.rawBytes even when doc.Assets does not contain the font.
 	doc := &parser.Document{}
 	res := &Result{
 		Page:  Page{Width: 595_276, Height: 841_890},
-		Fonts: &Fonts{Faces: []Face{regFace}},
+		fonts: &fonts{Faces: []face{regFace}},
 		Pages: [][]Item{{
 			{Kind: ItemText, Run: zeroRun},
 			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 70_000, 90_000, 11_000, parser.RGB{0, 0, 0}, "ok")},
@@ -1332,7 +1332,7 @@ func TestZeroSizeRunAndInvalidInputs(t *testing.T) {
 	}
 	pdf, err := res.PDF(doc)
 	if err != nil {
-		t.Fatalf("PDF export with RawBytes failed: %v", err)
+		t.Fatalf("PDF export with rawBytes failed: %v", err)
 	}
 	if !strings.Contains(string(Unpack(pdf)), "/StemV 80") {
 		t.Fatal("emitted PDF missing /StemV 80")

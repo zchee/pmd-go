@@ -11,7 +11,7 @@ import (
 	"github.com/zchee/pmd-go/style"
 )
 
-func loadTestFonts(t *testing.T, paths ...string) *Fonts {
+func loadTestFonts(t *testing.T, paths ...string) *fonts {
 	t.Helper()
 	var assets []parser.Asset
 	ids := make([]string, len(paths))
@@ -31,11 +31,11 @@ func loadTestFonts(t *testing.T, paths ...string) *Fonts {
 		})
 	}
 	doc := &parser.Document{Assets: assets}
-	fonts, err := LoadFontsFromAssets(doc, ids, 1)
+	loaded, err := loadFontsFromAssets(doc, ids, 1)
 	if err != nil {
-		t.Fatalf("LoadFontsFromAssets: %v", err)
+		t.Fatalf("loadFontsFromAssets: %v", err)
 	}
-	return fonts
+	return loaded
 }
 
 func TestScaleUnitsHalfUp(t *testing.T) {

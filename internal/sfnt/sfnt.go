@@ -143,11 +143,6 @@ func (f *Font) Flags() uint32 {
 	return flags
 }
 
-// StemV returns the default PDF FontDescriptor StemV value (80).
-func (f *Font) StemV() int {
-	return 80
-}
-
 // U16At reads a big-endian uint16 at byte offset at.
 func U16At(data []byte, at int) (uint16, bool) {
 	if at < 0 || len(data)-at < 2 {

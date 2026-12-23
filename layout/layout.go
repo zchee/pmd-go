@@ -14,8 +14,8 @@ import (
 const maxPasses = 8
 
 // loadFontsFromStylesheet loads all @font-face assets declared in sheet.
-func loadFontsFromStylesheet(doc *parser.Document, sheet *style.Stylesheet) (*Fonts, error) {
-	faces := make([]Face, 0, len(sheet.Fonts))
+func loadFontsFromStylesheet(doc *parser.Document, sheet *style.Stylesheet) (*fonts, error) {
+	faces := make([]face, 0, len(sheet.Fonts))
 	for _, decl := range sheet.Fonts {
 		f, err := loadFace(doc, decl.Asset, decl.Line)
 		if err != nil {
@@ -26,7 +26,7 @@ func loadFontsFromStylesheet(doc *parser.Document, sheet *style.Stylesheet) (*Fo
 		f.Italic = decl.Italic
 		faces = append(faces, f)
 	}
-	return &Fonts{Faces: faces}, nil
+	return &fonts{Faces: faces}, nil
 }
 
 // Compute lays out doc using its stylesheet and embedded fonts, repeating
@@ -62,7 +62,7 @@ func Compute(doc *parser.Document) (*Result, error) {
 				Pages:    pass.pages,
 				Labels:   pass.labels,
 				Warnings: pass.warnings,
-				Fonts:    fonts,
+				fonts:    fonts,
 				Images:   pass.images,
 			}, nil
 		}
@@ -161,7 +161,7 @@ func settleParts(items []Item) []Item {
 	return settled
 }
 
-func layOutOnce(doc *parser.Document, sheet *style.Stylesheet, fonts *Fonts, sh *shaper, refs map[string]string) (*passResult, error) {
+func layOutOnce(doc *parser.Document, sheet *style.Stylesheet, fonts *fonts, sh *shaper, refs map[string]string) (*passResult, error) {
 	page := sheet.Page
 	a := area{
 		x:     page.MarginLeft,
@@ -589,7 +589,7 @@ func Paint(doc *parser.Document) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	fonts, err := LoadFontsFromAssets(doc, recorded.Faces, doc.Layout.Line+2)
+	loadedFonts, err := loadFontsFromAssets(doc, recorded.Faces, doc.Layout.Line+2)
 	if err != nil {
 		return nil, err
 	}
@@ -635,7 +635,7 @@ func Paint(doc *parser.Document) (*Result, error) {
 						Features: curFont.features,
 						Text:     w.Text,
 					}
-					glyphs, err := sh.word(fonts, run)
+					glyphs, err := sh.word(loadedFonts, run)
 					if err != nil {
 						return nil, withLine(pg.Line, err)
 					}
@@ -731,7 +731,7 @@ func Paint(doc *parser.Document) (*Result, error) {
 		Page:   Page{Width: width, Height: height},
 		Pages:  pages,
 		Labels: labels,
-		Fonts:  fonts,
+		fonts:  loadedFonts,
 		Images: images.list,
 	}, nil
 }

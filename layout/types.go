@@ -139,18 +139,18 @@ type Result struct {
 	Pages    [][]Item
 	Labels   []string
 	Warnings []*parser.Error
-	Fonts    *Fonts
+	fonts    *fonts
 	Images   []Image
 }
 
 // Faces returns the embedded font asset IDs in face index order.
 func (r *Result) Faces() []string {
-	if r == nil || r.Fonts == nil {
+	if r == nil || r.fonts == nil {
 		return nil
 	}
-	faces := make([]string, len(r.Fonts.Faces))
-	for i := range r.Fonts.Faces {
-		faces[i] = r.Fonts.Faces[i].Asset
+	faces := make([]string, len(r.fonts.Faces))
+	for i := range r.fonts.Faces {
+		faces[i] = r.fonts.Faces[i].Asset
 	}
 	return faces
 }

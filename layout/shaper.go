@@ -182,7 +182,7 @@ func firstStrongScript(text string) (ucd16.Script, bool) {
 
 // word shapes a text run recorded by a layout section and returns its placed
 // glyphs.
-func (s *shaper) word(fonts *Fonts, run TextRun) ([]Glyph, *parser.Error) {
+func (s *shaper) word(fonts *fonts, run TextRun) ([]Glyph, *parser.Error) {
 	for _, r := range run.Text {
 		if err := checkScript(r); err != nil {
 			return nil, err
@@ -195,7 +195,7 @@ func (s *shaper) word(fonts *Fonts, run TextRun) ([]Glyph, *parser.Error) {
 	return sh.placed(run.Size, fonts.Faces[run.Face].UnitsPerEm), nil
 }
 
-func (s *shaper) shape(fonts *Fonts, face int, features []parser.Feature, text string) (*shaped, *parser.Error) {
+func (s *shaper) shape(fonts *fonts, face int, features []parser.Feature, text string) (*shaped, *parser.Error) {
 	s.ensureInit()
 	if fonts == nil || face < 0 || face >= len(fonts.Faces) {
 		return nil, parser.NewError(0, "bad-font", fmt.Sprintf("font face index %d is out of range", face))
@@ -237,7 +237,7 @@ func (s *shaper) shape(fonts *Fonts, face int, features []parser.Feature, text s
 		buf.Props.Script = language.Unknown
 	}
 
-	hbFont := s.fontFor(fonts.Faces[face].Font)
+	hbFont := s.fontFor(fonts.Faces[face].font)
 	buf.Shape(hbFont, hbFeatures)
 
 	var pen int64

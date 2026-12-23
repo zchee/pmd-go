@@ -119,7 +119,7 @@ type highlight struct {
 }
 
 // primary returns the index of the first embedded face matching st.
-func primary(st *style.Style, fonts *Fonts) (int, *parser.Error) {
+func primary(st *style.Style, fonts *fonts) (int, *parser.Error) {
 	if idx, ok := fonts.Primary(st.FontFamily, st.FontWeight, st.Italic); ok {
 		return idx, nil
 	}
@@ -129,7 +129,7 @@ func primary(st *style.Style, fonts *Fonts) (int, *parser.Error) {
 
 // extent returns how far text in st reaches above and below the baseline using
 // the primary face's hhea ascent and descent.
-func extent(st *style.Style, fonts *Fonts) (above, below Units, err *parser.Error) {
+func extent(st *style.Style, fonts *fonts) (above, below Units, err *parser.Error) {
 	idx, err := primary(st, fonts)
 	if err != nil {
 		return 0, 0, err
@@ -141,7 +141,7 @@ func extent(st *style.Style, fonts *Fonts) (above, below Units, err *parser.Erro
 }
 
 // highlightOf returns the background painted behind inline text with st.
-func highlightOf(st *style.Style, fonts *Fonts) (*highlight, *parser.Error) {
+func highlightOf(st *style.Style, fonts *fonts) (*highlight, *parser.Error) {
 	if st.Background == nil {
 		return nil, nil
 	}
@@ -275,7 +275,7 @@ var codeFeaturesOff = []parser.Feature{
 
 // span adds a span. code is true for pre and code, where ligatures are
 // disabled unless the style explicitly turns them on.
-func (b *paraBuilder) span(st style.Style, code bool, fonts *Fonts) int {
+func (b *paraBuilder) span(st style.Style, code bool, fonts *fonts) int {
 	candidates := fonts.Candidates(st.FontFamily, st.FontWeight, st.Italic)
 	var features []parser.Feature
 	if code {
@@ -498,7 +498,7 @@ type segment struct {
 	hyphen     *unit
 }
 
-func shapeUnit(p *para, fonts *Fonts, sh *shaper, spanIdx, face int, text string, start, end int) (unit, *parser.Error) {
+func shapeUnit(p *para, fonts *fonts, sh *shaper, spanIdx, face int, text string, start, end int) (unit, *parser.Error) {
 	sp := &p.spans[spanIdx]
 	shd, err := sh.shape(fonts, face, sp.features, text)
 	if err != nil {
@@ -515,7 +515,7 @@ func shapeUnit(p *para, fonts *Fonts, sh *shaper, spanIdx, face int, text string
 	}, nil
 }
 
-func segments(p *para, fonts *Fonts, sh *shaper) ([]segment, []unit, *parser.Error) {
+func segments(p *para, fonts *fonts, sh *shaper) ([]segment, []unit, *parser.Error) {
 	text := p.text
 	if text == "" {
 		return nil, nil, nil
@@ -765,7 +765,7 @@ type textBlock struct {
 
 // baseline returns the baseline offset from the top of a line in st using its
 // primary face's hhea metrics.
-func baseline(st *style.Style, fonts *Fonts) (Units, *parser.Error) {
+func baseline(st *style.Style, fonts *fonts) (Units, *parser.Error) {
 	idx, err := primary(st, fonts)
 	if err != nil {
 		return 0, err
@@ -783,7 +783,7 @@ type prepared struct {
 	units    []unit
 }
 
-func prepare(p *para, fonts *Fonts, sh *shaper) (*prepared, *parser.Error) {
+func prepare(p *para, fonts *fonts, sh *shaper) (*prepared, *parser.Error) {
 	segs, arena, err := segments(p, fonts, sh)
 	if err != nil {
 		return nil, err
@@ -822,7 +822,7 @@ func (pr *prepared) minMax(indent Units) (Units, Units) {
 }
 
 // layout breaks the prepared text into lines of width starting at x.
-func (pr *prepared) layout(st *style.Style, x, width Units, fonts *Fonts, emitDefaultLang bool) (*textBlock, *parser.Error) {
+func (pr *prepared) layout(st *style.Style, x, width Units, fonts *fonts, emitDefaultLang bool) (*textBlock, *parser.Error) {
 	block := &textBlock{}
 	makeAnchor := func(id string) Item {
 		return Item{Kind: ItemAnchor, X: x, Y: 0, ID: id}
@@ -917,11 +917,11 @@ func (pr *prepared) width() Units {
 }
 
 // placeAt places all segments on a single line starting at start.
-func (pr *prepared) placeAt(start, base Units, fonts *Fonts) []Item {
+func (pr *prepared) placeAt(start, base Units, fonts *fonts) []Item {
 	return pr.place(pr.segments, false, start, base, false, 0, 0, fonts, true)
 }
 
-func (pr *prepared) place(segs []segment, hyphen bool, pen, base Units, hasStretch bool, share, rem Units, fonts *Fonts, emitLang bool) []Item {
+func (pr *prepared) place(segs []segment, hyphen bool, pen, base Units, hasStretch bool, share, rem Units, fonts *fonts, emitLang bool) []Item {
 	p := pr.para
 	softHyphenStr := string(softHyphen)
 	var items []Item
