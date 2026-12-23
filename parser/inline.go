@@ -164,7 +164,7 @@ func parseInlines(src string, named *definitions) []Inline {
 			}
 		case '*', '_', '~':
 			n := byteRun(src, pos, c)
-			var before, after rune
+			before, after := NoRune, NoRune
 			if pos > 0 {
 				before, _ = utf8.DecodeLastRuneInString(src[:pos])
 			}
@@ -697,12 +697,12 @@ func skipBlank(s string, at int) int {
 
 // Flanking reports whether a delimiter run of mark ('*', '_', or '~') can open
 // and/or close emphasis or strikethrough given the adjacent runes (SPEC.md §3.3).
-// Pass 0 for before or after to represent the start or end of text (whitespace).
+// Pass NoRune for before or after to represent the start or end of text.
 func Flanking(mark, before, after rune) (canOpen, canClose bool) {
-	beforeSpace := before == 0 || ucd16.IsWhitespace(before)
-	afterSpace := after == 0 || ucd16.IsWhitespace(after)
-	beforePunct := before != 0 && ucd16.IsPunctuation(before)
-	afterPunct := after != 0 && ucd16.IsPunctuation(after)
+	beforeSpace := before == NoRune || ucd16.IsWhitespace(before)
+	afterSpace := after == NoRune || ucd16.IsWhitespace(after)
+	beforePunct := before != NoRune && ucd16.IsPunctuation(before)
+	afterPunct := after != NoRune && ucd16.IsPunctuation(after)
 	left := !afterSpace && (!afterPunct || beforeSpace || beforePunct)
 	right := !beforeSpace && (!beforePunct || afterSpace || afterPunct)
 	if mark == '_' {

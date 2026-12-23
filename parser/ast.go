@@ -5,6 +5,10 @@ import (
 	"strings"
 )
 
+// NoRune represents the absence of a surrounding character (start or end of
+// text) when calling Flanking. It must not collide with U+0000.
+const NoRune rune = -1
+
 // Version identifies a PMD format version (major, minor).
 type Version struct {
 	Major uint32

@@ -275,7 +275,7 @@ func stuckEmph(inlines []parser.Inline, hasBefore bool, before rune, hasAfter bo
 		in := &inlines[i]
 		isStruck := in.Kind == parser.InlineStrike
 		var bHas, aHas bool
-		var bCh, aCh rune
+		bCh, aCh := parser.NoRune, parser.NoRune
 		if i > 0 {
 			bCh, bHas = inlineEdge(&inlines[i-1], true, isStruck)
 		} else if inside != 0 && (inside == '~') != isStruck {
@@ -864,14 +864,14 @@ func writeEscaped(out *strings.Builder, text string, place writePlace, linkNext 
 		case '_':
 			if !hasInWord {
 				bHas := false
-				var bCh rune
+				bCh := parser.NoRune
 				if at > 0 {
 					bCh, _ = utf8.DecodeLastRuneInString(text[:at])
 					bHas = true
 				}
 				trimmed := strings.TrimLeft(rest, "_")
 				aHas := false
-				var aCh rune
+				aCh := parser.NoRune
 				if trimmed != "" {
 					aCh, _ = utf8.DecodeRuneInString(trimmed)
 					aHas = true

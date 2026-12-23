@@ -1123,7 +1123,7 @@ func appendMergedInline(out []parser.Inline, in parser.Inline) []parser.Inline {
 
 func decodeBefore(src string, pos int) (rune, bool) {
 	if pos <= 0 {
-		return 0, false
+		return parser.NoRune, false
 	}
 	r, _ := utf8.DecodeLastRuneInString(src[:pos])
 	return r, true
@@ -1131,7 +1131,7 @@ func decodeBefore(src string, pos int) (rune, bool) {
 
 func decodeAt(src string, pos int) (rune, bool) {
 	if pos >= len(src) {
-		return 0, false
+		return parser.NoRune, false
 	}
 	r, _ := utf8.DecodeRuneInString(src[pos:])
 	return r, true

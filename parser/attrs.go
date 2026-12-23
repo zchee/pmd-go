@@ -56,6 +56,23 @@ func isAttrKey(s string) bool {
 	return true
 }
 
+// ParseAttrs parses a whole `{#id .class key=value key="quoted value"}` block.
+func ParseAttrs(s string) (Attrs, bool) {
+	return parseAttrs(s)
+}
+
+// ParseAttrsAt parses the attribute block that s starts with, returning it
+// and the byte offset immediately after its closing brace.
+func ParseAttrsAt(s string) (Attrs, int, bool) {
+	return parseAttrsAt(s)
+}
+
+// SplitTrailingAttrs splits "Title {#id}" into its text and attributes.
+// Text without a valid trailing attribute block is returned whole.
+func SplitTrailingAttrs(s string) (string, Attrs) {
+	return splitTrailingAttrs(s)
+}
+
 // parseAttrs parses a whole `{#id .class key=value key="quoted value"}` block.
 func parseAttrs(s string) (Attrs, bool) {
 	attrs, end, ok := parseAttrsAt(s)
