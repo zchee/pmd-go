@@ -22,8 +22,9 @@ type cascadeFrame struct {
 // compute styles statelessly with Resolve or walk the element tree with
 // Enter / EnterAligned / Leave.
 type Cascade struct {
-	sheet *Stylesheet
-	stack []cascadeFrame
+	sheet   *Stylesheet
+	stack   []cascadeFrame
+	matched []int
 }
 
 // NewCascade returns a Cascade bound to sheet.
@@ -88,9 +89,9 @@ func (c *Cascade) Resolve(ancestors []Element, elem Element, parent *Style) Styl
 	} else {
 		base = initialStyle()
 	}
-	return c.resolveMatched(base, nil, func(sel []compound) bool {
+	return cloneSlices(c.resolveMatched(base, nil, func(sel []compound) bool {
 		return selectorMatches(sel, ancestors, elem)
-	})
+	}))
 }
 
 // Enter pushes elem onto the cascade stack and returns its computed style.
@@ -107,15 +108,12 @@ func (c *Cascade) EnterAligned(elem Element, align *TextAlign) Style {
 	} else {
 		parent = initialStyle()
 	}
-	c.stack = append(c.stack, cascadeFrame{
-		elem:  elem,
-		style: parent.inherit(),
-	})
+	c.stack = append(c.stack, cascadeFrame{elem: elem})
 	style := c.resolveMatched(parent, align, func(sel []compound) bool {
 		return selectorMatchesStack(sel, c.stack)
 	})
 	c.stack[len(c.stack)-1].style = style
-	return style
+	return cloneSlices(style)
 }
 
 // Leave pops the innermost element from the cascade stack.
@@ -126,12 +124,13 @@ func (c *Cascade) Leave() {
 }
 
 func (c *Cascade) resolveMatched(parent Style, align *TextAlign, match func([]compound) bool) Style {
-	var matched []int
+	matched := c.matched[:0]
 	for i := range c.sheet.rules {
 		if match(c.sheet.rules[i].selector) {
 			matched = append(matched, i)
 		}
 	}
+	c.matched = matched
 	slices.SortFunc(matched, func(a, b int) int {
 		sa, sb := c.sheet.rules[a].specificity, c.sheet.rules[b].specificity
 		if d := cmp.Compare(sa[0], sb[0]); d != 0 {
@@ -151,12 +150,33 @@ func (c *Cascade) resolveMatched(parent Style, align *TextAlign, match func([]co
 		style.TextAlign = *align
 	}
 
-	var decls []decl
+	// Resolve font-size across matched rules first because em units in every
+	// other property refer to the element's final computed font size.
 	for _, idx := range matched {
-		decls = append(decls, c.sheet.rules[idx].decls...)
+		decls := c.sheet.rules[idx].decls
+		for i := range decls {
+			if decls[i].kind == declFontSize {
+				style.FontSize = decls[i].length.resolve(parent.FontSize, parent.FontSize)
+			}
+		}
 	}
-	applyAll(&style, parent.FontSize, decls)
+	for _, idx := range matched {
+		decls := c.sheet.rules[idx].decls
+		for i := range decls {
+			applyDecl(&style, &decls[i])
+		}
+	}
 	return style
+}
+
+func cloneSlices(s Style) Style {
+	if len(s.FontFamily) > 0 {
+		s.FontFamily = slices.Clone(s.FontFamily)
+	}
+	if len(s.Features) > 0 {
+		s.Features = slices.Clone(s.Features)
+	}
+	return s
 }
 
 // MarginBoxStyle computes the text style of marginBox: the computed style of
@@ -165,7 +185,7 @@ func (s *Stylesheet) MarginBoxStyle(marginBox *MarginBox) Style {
 	body := NewCascade(s).Resolve(nil, Element{Name: "body"}, nil)
 	style := body.inherit()
 	applyAll(&style, body.FontSize, marginBox.decls)
-	return style
+	return cloneSlices(style)
 }
 
 // applyAll applies declarations in order so later declarations win. Font size

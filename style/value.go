@@ -259,6 +259,8 @@ type Style struct {
 	ColumnSpanAll bool
 }
 
+var zeroUnits Units
+
 func initialStyle() Style {
 	return Style{
 		FontSize:    12 * PT,
@@ -272,10 +274,10 @@ func initialStyle() Style {
 		ListStyle:   ListDisc,
 		NumberMarks: NumberMarks{Decimal: ".", Group: "", Minus: "-"},
 		Margin: Sides[*Units]{
-			Top:    new(Units(0)),
-			Bottom: new(Units(0)),
-			Start:  new(Units(0)),
-			End:    new(Units(0)),
+			Top:    &zeroUnits,
+			Bottom: &zeroUnits,
+			Start:  &zeroUnits,
+			End:    &zeroUnits,
 		},
 		Width:         Size{Kind: SizeAuto},
 		Height:        Size{Kind: SizeAuto},

@@ -2,6 +2,7 @@ package style
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -716,7 +717,7 @@ func parseFeatures(s string) ([]Feature, error) {
 		copy(tagBytes[:], tag)
 		out = append(out, Feature{Tag: tagBytes, Value: value})
 	}
-	return out, nil
+	return slices.Clip(out), nil
 }
 
 func isASCII(s string) bool {
@@ -799,7 +800,7 @@ func parseDeclaration(property, value string) ([]decl, error) {
 			}
 			names[i] = name
 		}
-		return []decl{{kind: declFontFamily, fontFamily: names}}, nil
+		return []decl{{kind: declFontFamily, fontFamily: slices.Clip(names)}}, nil
 	case "font-size":
 		l, err := parsePositive(value, true)
 		if err != nil {
@@ -1128,6 +1129,9 @@ func parseContent(value string) ([]ContentPart, error) {
 			}
 			if strings.ContainsAny(text, "\\\n") {
 				return nil, fmt.Errorf("a string in `content` may not hold a backslash or a line end")
+			}
+			if strings.ContainsFunc(text, unicode.IsControl) {
+				return nil, fmt.Errorf("a string in `content` may not hold a control character")
 			}
 			parts = append(parts, ContentPart{Kind: ContentText, Text: text})
 		case strings.HasPrefix(rest, "counter("):

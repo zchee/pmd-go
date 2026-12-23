@@ -637,3 +637,115 @@ p {
 		expectError(t, bad, "bad-style", 10)
 	}
 }
+
+func TestMarginBoxContentRejectsControlCharacters(t *testing.T) {
+	for _, ctrl := range []string{"\t", "\r", "\x00", "\x1f", "\x7f"} {
+		css := "@page { @top-center { content: \"a" + ctrl + "b\"; } }"
+		expectError(t, css, "bad-style", 10)
+	}
+}
+
+func TestStyleSliceMutationIsolation(t *testing.T) {
+	s := mustSheet(t, `body { font-family: "Plex", "Other"; font-feature-settings: "tnum", "liga" 0; }
+@page { @top-center { content: "H"; font-family: "Head", "Alt"; font-feature-settings: "smcp"; } }`)
+	wantFamily := []string{"Plex", "Other"}
+	wantFeats := []Feature{
+		{Tag: [4]byte{'t', 'n', 'u', 'm'}, Value: 1},
+		{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 0},
+	}
+	wantBoxFamily := []string{"Head", "Alt"}
+	wantBoxFeats := []Feature{{Tag: [4]byte{'s', 'm', 'c', 'p'}, Value: 1}}
+
+	mutate := func(st *Style) {
+		st.FontFamily[0] = "MUTATED"
+		st.FontFamily = append(st.FontFamily, "EXTRA")
+		st.Features[0] = Feature{Tag: [4]byte{'x', 'x', 'x', 'x'}, Value: 99}
+		st.Features = append(st.Features, Feature{Tag: [4]byte{'z', 'z', 'z', 'z'}, Value: 7})
+	}
+
+	c := NewCascade(s)
+	entered := c.Enter(el("body"))
+	mutate(&entered)
+
+	child := c.Enter(el("p"))
+	if !slices.Equal(child.FontFamily, wantFamily) {
+		t.Errorf("child FontFamily after parent mutation = %v, want %v", child.FontFamily, wantFamily)
+	}
+	if !slices.Equal(child.Features, wantFeats) {
+		t.Errorf("child Features after parent mutation = %v, want %v", child.Features, wantFeats)
+	}
+	mutate(&child)
+	c.Leave()
+
+	align := AlignEnd
+	aligned := c.EnterAligned(el("td"), &align)
+	if !slices.Equal(aligned.FontFamily, wantFamily) || !slices.Equal(aligned.Features, wantFeats) {
+		t.Errorf("aligned slices corrupted: %v %v", aligned.FontFamily, aligned.Features)
+	}
+	mutate(&aligned)
+
+	resolved := NewCascade(s).Resolve(nil, el("body"), nil)
+	if !slices.Equal(resolved.FontFamily, wantFamily) || !slices.Equal(resolved.Features, wantFeats) {
+		t.Errorf("resolved slices corrupted: %v %v", resolved.FontFamily, resolved.Features)
+	}
+	mutate(&resolved)
+
+	again := NewCascade(s).Resolve(nil, el("body"), nil)
+	if !slices.Equal(again.FontFamily, wantFamily) || !slices.Equal(again.Features, wantFeats) {
+		t.Errorf("subsequent resolve slices corrupted: %v %v", again.FontFamily, again.Features)
+	}
+
+	box := s.MarginBox(MarginTopCenter, false)
+	boxStyle := s.MarginBoxStyle(box)
+	mutate(&boxStyle)
+	boxAgain := s.MarginBoxStyle(box)
+	if !slices.Equal(boxAgain.FontFamily, wantBoxFamily) || !slices.Equal(boxAgain.Features, wantBoxFeats) {
+		t.Errorf("margin box slices corrupted: %v %v", boxAgain.FontFamily, boxAgain.Features)
+	}
+}
+
+func BenchmarkCascade(b *testing.B) {
+	walk := func(b *testing.B, s *Stylesheet) {
+		c := NewCascade(s)
+		body := el("body")
+		h1 := el("h1")
+		p := el("p")
+		em := el("em")
+		lead := Element{Name: "p", Classes: []string{"lead"}}
+		div := el("blockquote")
+		for b.Loop() {
+			c.Enter(body)
+			c.Enter(h1)
+			c.Leave()
+			c.Enter(p)
+			c.Enter(em)
+			c.Leave()
+			c.Leave()
+			c.Enter(div)
+			c.Enter(lead)
+			c.Leave()
+			c.Leave()
+			c.Leave()
+		}
+	}
+
+	b.Run("Default", func(b *testing.B) {
+		s, err := ParseStylesheet(nil)
+		if err != nil {
+			b.Fatal(err)
+		}
+		walk(b, s)
+	})
+
+	b.Run("WithFontSlices", func(b *testing.B) {
+		s, err := ParseStylesheet(&parser.Raw{
+			Line: 1,
+			Text: `body { font-family: "Plex", "Fallback"; font-feature-settings: "tnum", "liga" 0; }
+blockquote p.lead { color: #222; text-indent: 1em; }`,
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		walk(b, s)
+	})
+}
