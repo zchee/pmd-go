@@ -2,15 +2,19 @@ package layout
 
 import (
 	"bytes"
+	"compress/zlib"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"math/big"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zchee/pmd-go/internal/flatepng"
+	"github.com/zchee/pmd-go/internal/num128"
 	"github.com/zchee/pmd-go/internal/sfnt"
 	"github.com/zchee/pmd-go/internal/svgdraw"
 	"github.com/zchee/pmd-go/parser"
@@ -20,49 +24,31 @@ import (
 // reader looking up a single object does not decompress the entire file.
 const pdfPack = 200
 
+// maxUnpackStreamBytes bounds zlib decompression in Unpack so malformed PDF
+// streams cannot exhaust memory.
+const maxUnpackStreamBytes = 256 << 20
+
+func decompressZlibBounded(data []byte, limit int64) ([]byte, error) {
+	zr, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	out, readErr := io.ReadAll(io.LimitReader(zr, limit+1))
+	closeErr := zr.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if int64(len(out)) > limit {
+		return nil, errors.New("zlib stream exceeds size limit")
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return out, nil
+}
+
 func pdfNotImplemented(what string) *parser.Error {
 	return parser.NewError(0, "not-implemented", "PDF export: "+what)
-}
-
-// divRound computes Euclidean (2*num + den) / (2*den), matching pmd-style's
-// div_round for both positive and negative numerators.
-func divRound(num, den int64) int64 {
-	const safeLimit = 1 << 61
-	if den > 0 && num > -safeLimit && num < safeLimit && den < safeLimit {
-		x := 2*num + den
-		y := 2 * den
-		q := x / y
-		if x%y < 0 {
-			q--
-		}
-		return q
-	}
-	return divRoundBig(big.NewInt(num), big.NewInt(den))
-}
-
-func mulDivRound(a, b, den int64) int64 {
-	const safeMul = 1 << 30
-	if a > -safeMul && a < safeMul && b > -safeMul && b < safeMul {
-		return divRound(a*b, den)
-	}
-	num := new(big.Int).Mul(big.NewInt(a), big.NewInt(b))
-	return divRoundBig(num, big.NewInt(den))
-}
-
-func divRoundBig(num, den *big.Int) int64 {
-	x := new(big.Int).Lsh(num, 1)
-	x.Add(x, den)
-	y := new(big.Int).Lsh(den, 1)
-	var q, r big.Int
-	q.QuoRem(x, y, &r)
-	if r.Sign() < 0 {
-		if y.Sign() > 0 {
-			q.Sub(&q, big.NewInt(1))
-		} else {
-			q.Add(&q, big.NewInt(1))
-		}
-	}
-	return q.Int64()
 }
 
 // pdfPt formats layout units as PDF points with trailing zeros stripped.
@@ -88,7 +74,7 @@ func thousandths(value int64) string {
 
 func pdfRGB(color parser.RGB) string {
 	part := func(v uint8) string {
-		return thousandths(mulDivRound(int64(v), 1000, 255))
+		return thousandths(num128.MulDivRound(int64(v), 1000, 255))
 	}
 	return part(color[0]) + " " + part(color[1]) + " " + part(color[2])
 }
@@ -305,10 +291,11 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 					return 0, nil, false
 				}
 				length, err := strconv.Atoi(lenStr)
-				if err != nil || length < 0 {
+				streamStart := bodyStart + dictRel + len(" >>\nstream\n")
+				if err != nil || length < 0 || length > len(pdf)-streamStart-len("\nendstream") {
 					return 0, nil, false
 				}
-				end = bodyStart + dictRel + len(" >>\nstream\n") + length + len("\nendstream")
+				end = streamStart + length + len("\nendstream")
 			}
 		}
 		if end < 0 {
@@ -338,7 +325,7 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 		}
 		dataStart := dictEnd + len(" >>\nstream\n")
 		dataEnd := len(body) - len("\nendstream")
-		inflated, err := flatepng.DecompressZlib(body[dataStart:dataEnd])
+		inflated, err := decompressZlibBounded(body[dataStart:dataEnd], maxUnpackStreamBytes)
 		if err != nil {
 			return "", nil, false
 		}
@@ -383,7 +370,7 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 		return nil, false
 	}
 	stride := 3 + wide
-	if size != last+1 || len(table) != size*stride {
+	if last < 0 || size < 1 || stride <= 0 || size > len(table)/stride || size != last+1 || len(table) != size*stride {
 		return nil, false
 	}
 	decodeEntry := func(entry []byte) (int, int) {
@@ -404,10 +391,15 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 		}
 	}
 
+	type packOffset struct {
+		num int
+		off int
+	}
 	type cachedPack struct {
-		count int
-		first int
-		data  []byte
+		count   int
+		first   int
+		data    []byte
+		offsets []packOffset
 	}
 	packs := make(map[int]cachedPack)
 	objects := make([][]byte, 0, size-1)
@@ -453,39 +445,35 @@ func unpackObjects(pdf []byte) ([][]byte, bool) {
 				}
 				n, err1 := strconv.Atoi(countStr)
 				off, err2 := strconv.Atoi(firstStr)
-				if err1 != nil || err2 != nil || off < 0 || off > len(packData) {
+				if err1 != nil || err2 != nil || n < 0 || off < 0 || off > len(packData) {
 					return nil, false
 				}
-				p = cachedPack{count: n, first: off, data: packData}
+				tokens := strings.Fields(string(packData[:off]))
+				if n > len(tokens)/2 {
+					return nil, false
+				}
+				offsets := make([]packOffset, n)
+				for j := range n {
+					objNum, err1 := strconv.Atoi(tokens[2*j])
+					objOff, err2 := strconv.Atoi(tokens[2*j+1])
+					if err1 != nil || err2 != nil || objOff < 0 {
+						return nil, false
+					}
+					offsets[j] = packOffset{num: objNum, off: objOff}
+				}
+				p = cachedPack{count: n, first: off, data: packData, offsets: offsets}
 				packs[at] = p
 			}
-			if within < 0 || within >= p.count {
+			if within < 0 || within >= p.count || p.first < 0 || p.first > len(p.data) {
 				return nil, false
 			}
-			tokens := strings.Split(string(p.data[:p.first]), " ")
-			if 2*within+1 >= len(tokens) {
-				return nil, false
-			}
-			var err error
-			found, err = strconv.Atoi(tokens[2*within])
-			if err != nil {
-				return nil, false
-			}
-			from, err := strconv.Atoi(tokens[2*within+1])
-			if err != nil || from < 0 {
-				return nil, false
-			}
+			found = p.offsets[within].num
+			from := p.offsets[within].off
 			to := len(p.data) - p.first
 			if within+1 < p.count {
-				if 2*within+3 >= len(tokens) {
-					return nil, false
-				}
-				to, err = strconv.Atoi(tokens[2*within+3])
-				if err != nil || to < from {
-					return nil, false
-				}
+				to = p.offsets[within+1].off
 			}
-			if p.first+from > len(p.data) || p.first+to > len(p.data) || from > to {
+			if from < 0 || to < from || to > len(p.data)-p.first {
 				return nil, false
 			}
 			trimmed, ok := bytes.CutSuffix(p.data[p.first+from:p.first+to], []byte{'\n'})
@@ -567,7 +555,7 @@ func (f *fontUse) width(glyph uint16) int64 {
 	if int(glyph) < len(f.advances) {
 		adv = f.advances[glyph]
 	}
-	return mulDivRound(int64(adv), 1_000_000, f.unitsPerEm)
+	return num128.MulDivRound(int64(adv), 1_000_000, f.unitsPerEm)
 }
 
 // note records every glyph in run and its source text slice. It returns false
@@ -578,16 +566,19 @@ func (f *fontUse) note(run *TextRun) bool {
 	for i, g := range run.Glyphs {
 		id := uint16(g.ID)
 		f.used[id] = struct{}{}
-		from := int(g.Cluster)
-		to := len(run.Text)
+		start := int(g.Cluster)
+		end := len(run.Text)
 		if i+1 < len(run.Glyphs) {
-			to = int(run.Glyphs[i+1].Cluster)
+			end = int(run.Glyphs[i+1].Cluster)
 		}
-		if from < 0 || to < from || to > len(run.Text) || from == to {
+		validBounds := start >= 0 && start < end && end <= len(run.Text) &&
+			utf8.RuneStart(run.Text[start]) &&
+			(end == len(run.Text) || utf8.RuneStart(run.Text[end]))
+		if !validBounds || !utf8.ValidString(run.Text[start:end]) {
 			plain = false
 			continue
 		}
-		text := run.Text[from:to]
+		text := run.Text[start:end]
 		if known, exists := f.text[id]; exists {
 			if known != text {
 				plain = false
@@ -606,7 +597,7 @@ func (f *fontUse) spaceAfter(run *TextRun, after []Item) (uint16, bool) {
 		return 0, false
 	}
 	last := run.Glyphs[len(run.Glyphs)-1]
-	end := run.X + last.X + mulDivRound(f.width(uint16(last.ID)), run.Size, 1_000_000)
+	end := run.X + last.X + num128.MulDivRound(f.width(uint16(last.ID)), run.Size, 1_000_000)
 	apart := false
 	decided := false
 	for i := range after {
@@ -705,6 +696,9 @@ func (c *pdfContent) image(place [4]Units, imgIndex int, drawing *svgdraw.Drawin
 }
 
 func (c *pdfContent) run(run *TextRun, font *fontUse, plain bool, hasSpace bool, space uint16) {
+	if run.Size <= 0 {
+		return
+	}
 	c.text(true)
 	c.setFill(run.Color)
 	if !c.hasFont || c.face != run.Face || c.size != run.Size {
@@ -728,7 +722,7 @@ func (c *pdfContent) run(run *TextRun, font *fontUse, plain bool, hasSpace bool,
 	c.out.WriteByte('[')
 	for _, g := range run.Glyphs {
 		wanted := (run.X + g.X) * 1_000_000
-		tenths := divRound(pen-wanted, size*100)
+		tenths := num128.MulDivRound(pen-wanted, 1, size*100)
 		if tenths != 0 || g.Y != 0 {
 			if open {
 				c.out.WriteByte('>')
@@ -781,7 +775,7 @@ func (c *pdfContent) run(run *TextRun, font *fontUse, plain bool, hasSpace bool,
 func writeFont(objs *pdfObjects, font *fontUse, asset string) int {
 	parsed, _ := sfnt.Parse(font.bytes)
 	perEm := func(v int64) int64 {
-		return mulDivRound(v, 1000, font.unitsPerEm)
+		return num128.MulDivRound(v, 1000, font.unitsPerEm)
 	}
 	var bbox [4]int64
 	if rawBox, ok := parsed.BBox(); ok {
@@ -805,7 +799,6 @@ func writeFont(objs *pdfObjects, font *fontUse, asset string) int {
 		angle = int(rawAngle >> 16)
 	}
 	flags := parsed.Flags()
-	stemV := parsed.StemV()
 
 	usedSorted := slices.Sorted(maps.Keys(font.used))
 	name := pdfFontName(asset)
@@ -832,9 +825,9 @@ func writeFont(objs *pdfObjects, font *fontUse, asset string) int {
 	descriptor := objs.addString(fmt.Sprintf(
 		"<< /Type /FontDescriptor /FontName /%s /Flags %d "+
 			"/FontBBox [%d %d %d %d] /ItalicAngle %d /Ascent %d /Descent %d "+
-			"/CapHeight %d /StemV %d /%s %d 0 R >>",
+			"/CapHeight %d /StemV 80 /%s %d 0 R >>",
 		name, flags, bbox[0], bbox[1], bbox[2], bbox[3],
-		angle, ascent, descent, capHeight, stemV, fileKey, fileID,
+		angle, ascent, descent, capHeight, fileKey, fileID,
 	))
 
 	var widths strings.Builder
@@ -990,6 +983,9 @@ func writeImage(objs *pdfObjects, img *Image) (int, *parser.Error) {
 				width, height = int64(w), int64(h)
 			}
 		}
+		if width <= 0 || height <= 0 {
+			return 0, bad()
+		}
 		dict := fmt.Sprintf(
 			"/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent 8 /Filter /DCTDecode",
 			width, height, space,
@@ -997,7 +993,7 @@ func writeImage(objs *pdfObjects, img *Image) (int, *parser.Error) {
 		return objs.stream(dict, img.Bytes), nil
 	case "image/png":
 		png, err := flatepng.UnpackPNG(img.Bytes)
-		if err != nil {
+		if err != nil || png.Width == 0 || png.Height == 0 {
 			return 0, bad()
 		}
 		size := fmt.Sprintf("/Type /XObject /Subtype /Image /Width %d /Height %d", png.Width, png.Height)
@@ -1517,16 +1513,16 @@ func (t *pdfTagger) endPage(c *pdfContent, objs *pdfObjects) {
 // value with whitespace ignored.
 func valueWords(after []Item, value string) []int {
 	stripSpace := func(s string) string {
-		var b strings.Builder
-		for _, r := range s {
-			if r != ' ' && r != '\t' && r != '\n' && r != '\r' && r != '\u00a0' {
-				b.WriteRune(r)
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return -1
 			}
-		}
-		return b.String()
+			return r
+		}, s)
 	}
 	rest := stripSpace(value)
 	var words []int
+loop:
 	for i := range after {
 		switch after[i].Kind {
 		case ItemRect:
@@ -1534,19 +1530,16 @@ func valueWords(after []Item, value string) []int {
 		case ItemText:
 			word := stripSpace(after[i].Run.Text)
 			if word == "" {
-				break
+				break loop
 			}
 			left, ok := strings.CutPrefix(rest, word)
 			if !ok {
-				break
+				break loop
 			}
 			rest = left
 			words = append(words, i)
 		default:
-			if rest == "" {
-				return words
-			}
-			return nil
+			break loop
 		}
 	}
 	if rest == "" {
@@ -1558,7 +1551,7 @@ func valueWords(after []Item, value string) []int {
 func writeMark(objs *pdfObjects, width, height Units, hasColor bool, color parser.RGB) int {
 	var content strings.Builder
 	if hasColor {
-		inset := divRound(width, 4)
+		inset := num128.MulDivRound(width, 1, 4)
 		side := width - 2*inset
 		fmt.Fprintf(&content, "%s rg %s %s %s %s re f",
 			pdfRGB(color), pdfPt(inset), pdfPt(height-inset-side), pdfPt(side), pdfPt(side),
@@ -1709,13 +1702,17 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 	fonts := make([]*fontUse, 0, len(faces))
 	for i := range faces {
 		face := &faces[i]
-		asset, ok := doc.AssetByID(face.Asset)
-		if !ok {
-			return nil, parser.NewError(0, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", face.Asset))
-		}
-		raw, err := asset.Bytes()
-		if err != nil {
-			return nil, err
+		raw := face.RawBytes
+		if len(raw) == 0 {
+			asset, ok := doc.AssetByID(face.Asset)
+			if !ok {
+				return nil, parser.NewError(0, "unknown-asset", fmt.Sprintf("no asset has the id `%s`", face.Asset))
+			}
+			var err error
+			raw, err = asset.Bytes()
+			if err != nil {
+				return nil, err
+			}
 		}
 		fu, ferr := readFontUse(raw, face.Asset)
 		if ferr != nil {
@@ -1826,6 +1823,9 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 				content.rect(it.X, it.Y, it.Width, it.Height, it.Color)
 			case ItemText:
 				run := &it.Run
+				if run.Size <= 0 {
+					continue
+				}
 				tagger.notesAt(run, marked, content)
 				elem, hasElem := tagger.word(run)
 				tagger.enter(content, hasElem, elem)
@@ -1926,7 +1926,7 @@ func (r *Result) PDF(doc *parser.Document) ([]byte, error) {
 					painted := objs.packed(dict, []byte(body))
 					entries += fmt.Sprintf(" /AP << /N %d 0 R >>", painted)
 				} else {
-					inset := divRound(w, 4)
+					inset := num128.MulDivRound(w, 1, 4)
 					side := w - 2*inset
 					square := Item{
 						Kind:   ItemRect,

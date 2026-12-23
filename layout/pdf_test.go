@@ -14,6 +14,7 @@ import (
 	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype"
 	"github.com/zchee/pmd-go/internal/flatepng"
+	"github.com/zchee/pmd-go/internal/num128"
 	"github.com/zchee/pmd-go/internal/sfnt"
 	"github.com/zchee/pmd-go/internal/svgdraw"
 	"github.com/zchee/pmd-go/parser"
@@ -183,7 +184,7 @@ func shapeWord(t *testing.T, face *Face, faceIdx int, x, baseline, size Units, c
 			Cluster: uint32(byteIdx),
 		})
 		adv, _ := parsed.AdvanceWidth(uint16(gid))
-		pen += mulDivRound(int64(adv), size, face.UnitsPerEm)
+		pen += num128.MulDivRound(int64(adv), size, face.UnitsPerEm)
 	}
 	return TextRun{
 		X:        x,
@@ -1029,6 +1030,7 @@ func TestEndToEndSyntheticPDF(t *testing.T) {
 		"+serif-bold /Encoding /Identity-H",
 		"/Subtype /CIDFontType2",
 		"/CIDToGIDMap /Identity",
+		"/StemV 80",
 		"/FontFile2 ",
 		// Images: PNG SMask, indexed palette, color key, JPEG DCTDecode, SVG Form.
 		"/SMask ",
@@ -1160,5 +1162,197 @@ func TestEndToEndSyntheticPDF(t *testing.T) {
 		if strings.Contains(plainLoose, forbidden) {
 			t.Errorf("untagged PDF should not contain %q", forbidden)
 		}
+	}
+}
+
+func TestValueWordsStopsOnMismatch(t *testing.T) {
+	wordItem := func(text string) Item { return Item{Kind: ItemText, Run: makeRun(text, nil)} }
+	// Mismatched adjacent word must stop scanning instead of stealing a later matching word.
+	after := []Item{wordItem("other"), wordItem("secret")}
+	if got := valueWords(after, "secret"); len(got) != 0 {
+		t.Fatalf("valueWords stole later word: got %v, want empty", got)
+	}
+	// Empty/whitespace-only word between field and value also stops scanning.
+	if got := valueWords([]Item{wordItem("   "), wordItem("secret")}, "secret"); len(got) != 0 {
+		t.Fatalf("valueWords skipped empty run: got %v, want empty", got)
+	}
+	// Unicode whitespace (e.g. ideographic space) is stripped consistently.
+	if got := valueWords([]Item{wordItem("Ada"), wordItem("Lovelace")}, "Ada\u3000Lovelace"); !slices.Equal(got, []int{0, 1}) {
+		t.Fatalf("valueWords unicode space = %v, want [0 1]", got)
+	}
+
+	// End-to-end: "secret" after adjacent "other" stays in the page stream, not in /AP.
+	_, regFace := loadCompileFont(t, "serif-regular.ttf")
+	doc := &parser.Document{
+		Form: &parser.Form{
+			Entries: []parser.Entry{{Key: "x", Value: "secret"}},
+		},
+	}
+	res := &Result{
+		Page:  Page{Width: 595_276, Height: 841_890},
+		Fonts: &Fonts{Faces: []Face{regFace}},
+		Pages: [][]Item{{
+			{Kind: ItemField, X: 70_000, Y: 100_000, Width: 100_000, Height: 16_000, Name: "x", Size: 10_000},
+			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 180_000, 112_000, 10_000, parser.RGB{0, 0, 0}, "other")},
+			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 220_000, 112_000, 10_000, parser.RGB{0, 0, 0}, "secret")},
+		}},
+	}
+	pdf, err := res.PDF(doc)
+	if err != nil {
+		t.Fatalf("PDF export failed: %v", err)
+	}
+	streams := pdfStreams(t, pdf)
+	txStreams := 0
+	pageWords := 0
+	for _, s := range streams {
+		text := string(s)
+		if strings.HasPrefix(text, "/Tx BMC\nq\n") {
+			txStreams++
+			if strings.Contains(text, " TJ") {
+				t.Fatalf("unexpected text stolen into /AP stream: %q", text)
+			}
+			continue
+		}
+		if strings.Contains(text, "BT\n") {
+			pageWords += strings.Count(text, "] TJ\n")
+		}
+	}
+	if txStreams != 1 {
+		t.Fatalf("expected 1 /Tx appearance stream, got %d", txStreams)
+	}
+	if pageWords != 2 {
+		t.Fatalf("expected both body words in page stream, got %d", pageWords)
+	}
+}
+
+func TestUnpackMalformedNoPanic(t *testing.T) {
+	wrapXRef := func(xrefDict string, xrefData []byte) []byte {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+		start := buf.Len()
+		compressed := flatepng.CompressZlib(xrefData)
+		fmt.Fprintf(&buf, "1 0 obj\n<< %s /Filter /FlateDecode /Length %d >>\nstream\n", xrefDict, len(compressed))
+		buf.Write(compressed)
+		fmt.Fprintf(&buf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
+		return buf.Bytes()
+	}
+
+	t.Run("length-overflow", func(t *testing.T) {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+		start := buf.Len()
+		buf.WriteString("1 0 obj\n<< /Type /XRef /Size 2 /W [1 1 2] /Root 1 0 R /Filter /FlateDecode /Length 9223372036854775800 >>\nstream\nx\nendstream\nendobj\n")
+		fmt.Fprintf(&buf, "startxref\n%d\n%%%%EOF\n", start)
+		if got := Unpack(buf.Bytes()); got != nil {
+			t.Fatalf("expected nil for overflowing /Length, got %q", got)
+		}
+	})
+
+	t.Run("xref-size-overflow", func(t *testing.T) {
+		// /Size 4611686018427387904 * 4 overflows int64 to 0.
+		pdf := wrapXRef("/Type /XRef /Size 4611686018427387904 /W [1 1 2] /Root 1 0 R", nil)
+		if got := Unpack(pdf); got != nil {
+			t.Fatalf("expected nil for overflowing /Size, got %q", got)
+		}
+	})
+
+	t.Run("objstm-offset-overflow", func(t *testing.T) {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+		objStmOff := buf.Len()
+		objStmData := []byte("1 9223372036854775800 << >>\n")
+		first := len("1 9223372036854775800 ")
+		packedStm := flatepng.CompressZlib(objStmData)
+		fmt.Fprintf(&buf, "2 0 obj\n<< /Type /ObjStm /N 1 /First %d /Filter /FlateDecode /Length %d >>\nstream\n", first, len(packedStm))
+		buf.Write(packedStm)
+		buf.WriteString("\nendstream\nendobj\n")
+
+		xrefOff := buf.Len()
+		// Entries: 0 (free), 1 (type 2 in obj 2 idx 0), 2 (type 1 at objStmOff), 3 (type 1 at xrefOff)
+		table := []byte{
+			0, 0, 0, 0xFF, 0xFF,
+			2, 0, 2, 0, 0,
+			1, byte(objStmOff >> 8), byte(objStmOff), 0, 0,
+			1, byte(xrefOff >> 8), byte(xrefOff), 0, 0,
+		}
+		packedXRef := flatepng.CompressZlib(table)
+		fmt.Fprintf(&buf, "3 0 obj\n<< /Type /XRef /Size 4 /W [1 2 2] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n", len(packedXRef))
+		buf.Write(packedXRef)
+		fmt.Fprintf(&buf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", xrefOff)
+		if got := Unpack(buf.Bytes()); got != nil {
+			t.Fatalf("expected nil for overflowing ObjStm offset, got %q", got)
+		}
+	})
+
+	t.Run("objstm-count-overflow", func(t *testing.T) {
+		var buf bytes.Buffer
+		buf.WriteString("%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+		objStmOff := buf.Len()
+		packedStm := flatepng.CompressZlib([]byte("1 0 << >>\n"))
+		fmt.Fprintf(&buf, "2 0 obj\n<< /Type /ObjStm /N 9223372036854775800 /First 4 /Filter /FlateDecode /Length %d >>\nstream\n", len(packedStm))
+		buf.Write(packedStm)
+		buf.WriteString("\nendstream\nendobj\n")
+
+		xrefOff := buf.Len()
+		table := []byte{
+			0, 0, 0, 0xFF, 0xFF,
+			2, 0, 2, 0, 0,
+			1, byte(objStmOff >> 8), byte(objStmOff), 0, 0,
+			1, byte(xrefOff >> 8), byte(xrefOff), 0, 0,
+		}
+		packedXRef := flatepng.CompressZlib(table)
+		fmt.Fprintf(&buf, "3 0 obj\n<< /Type /XRef /Size 4 /W [1 2 2] /Root 1 0 R /Filter /FlateDecode /Length %d >>\nstream\n", len(packedXRef))
+		buf.Write(packedXRef)
+		fmt.Fprintf(&buf, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", xrefOff)
+		if got := Unpack(buf.Bytes()); got != nil {
+			t.Fatalf("expected nil for overflowing ObjStm /N, got %q", got)
+		}
+	})
+}
+
+func TestZeroSizeRunAndInvalidInputs(t *testing.T) {
+	_, regFace := loadCompileFont(t, "serif-regular.ttf")
+	// TextRun with Size 0 must not panic in PDF export or direct pdfContent.run.
+	c := newPDFContent(100_000)
+	zeroRun := TextRun{Size: 0, Text: "a", Glyphs: []Glyph{{ID: 1, Cluster: 0}}}
+	c.run(&zeroRun, makeTestFontUse(), true, false, 0)
+	if c.out.Len() != 0 {
+		t.Fatalf("expected empty output for zero-size run, got %q", c.out.String())
+	}
+
+	// Reuses face.RawBytes even when doc.Assets does not contain the font.
+	doc := &parser.Document{}
+	res := &Result{
+		Page:  Page{Width: 595_276, Height: 841_890},
+		Fonts: &Fonts{Faces: []Face{regFace}},
+		Pages: [][]Item{{
+			{Kind: ItemText, Run: zeroRun},
+			{Kind: ItemText, Run: shapeWord(t, &regFace, 0, 70_000, 90_000, 11_000, parser.RGB{0, 0, 0}, "ok")},
+		}},
+	}
+	pdf, err := res.PDF(doc)
+	if err != nil {
+		t.Fatalf("PDF export with RawBytes failed: %v", err)
+	}
+	if !strings.Contains(string(Unpack(pdf)), "/StemV 80") {
+		t.Fatal("emitted PDF missing /StemV 80")
+	}
+
+	// fontUse.note rejects mid-rune cluster boundaries and invalid UTF-8.
+	fu := makeTestFontUse()
+	badBoundary := makeRun("é", [][2]uint32{{1, 0}, {2, 1}})
+	if fu.note(&badBoundary) {
+		t.Fatal("expected non-plain for mid-rune cluster boundary")
+	}
+	badUTF8 := makeRun("\xff", [][2]uint32{{3, 0}})
+	if fu.note(&badUTF8) {
+		t.Fatal("expected non-plain for invalid UTF-8")
+	}
+
+	// writeImage rejects 0x0 JPEG and 0x0 PNG.
+	var objs pdfObjects
+	zeroJPG := makeSyntheticJPEG(3, 0, 0)
+	if _, ferr := writeImage(&objs, &Image{ID: "zjpg", MediaType: "image/jpeg", Bytes: zeroJPG}); ferr == nil || ferr.Code != "bad-image" {
+		t.Fatalf("expected bad-image for 0x0 JPEG, got %v", ferr)
 	}
 }
