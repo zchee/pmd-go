@@ -3,6 +3,7 @@ package sfnt
 import (
 	"encoding/binary"
 	"maps"
+	"math"
 	"math/bits"
 	"slices"
 )
@@ -37,8 +38,8 @@ type Subset struct {
 // reference. Every kept glyph retains its original glyph ID. It returns
 // (nil, false) for CFF ("OTTO") fonts or unreadable inputs.
 func SubsetTrueType(data []byte, used []uint16) (*Subset, bool) {
-	font := &Font{data: data}
-	if font.IsCFF() {
+	font, ok := Parse(data)
+	if !ok || font.IsCFF() {
 		return nil, false
 	}
 	head := font.Table([4]byte{'h', 'e', 'a', 'd'})
@@ -65,26 +66,45 @@ func SubsetTrueType(data []byte, used []uint16) (*Subset, bool) {
 		return nil, false
 	}
 	longLoca := locFormat != 0
+	if longLoca && len(loca) < 4*(count+1) {
+		return nil, false
+	}
+	if !longLoca && len(loca) < 2*(count+1) {
+		return nil, false
+	}
 
-	offset := func(glyph int) (int, bool) {
+	offset := func(glyph int) (uint64, bool) {
 		if longLoca {
 			v, ok := U32At(loca, 4*glyph)
-			if !ok || uint64(v) > uint64(len(glyf)) {
+			if !ok {
 				return 0, false
 			}
-			return int(v), true
+			return uint64(v), true
 		}
 		v, ok := U16At(loca, 2*glyph)
 		if !ok {
 			return 0, false
 		}
-		return int(v) * 2, true
+		return uint64(v) * 2, true
+	}
+
+	// Verify loca is non-decreasing and stays within glyf across all glyphs.
+	prev, ok := offset(0)
+	if !ok || prev > uint64(len(glyf)) {
+		return nil, false
+	}
+	for glyph := range count {
+		next, ok := offset(glyph + 1)
+		if !ok || next < prev || next > uint64(len(glyf)) {
+			return nil, false
+		}
+		prev = next
 	}
 
 	outline := func(glyph int) ([]byte, bool) {
 		start, ok1 := offset(glyph)
 		end, ok2 := offset(glyph + 1)
-		if !ok1 || !ok2 || start > end || end > len(glyf) {
+		if !ok1 || !ok2 || start > end || end > uint64(len(glyf)) {
 			return nil, false
 		}
 		return glyf[start:end], true
@@ -155,6 +175,9 @@ func SubsetTrueType(data []byte, used []uint16) (*Subset, bool) {
 	newGlyf := make([]byte, 0)
 	newLoca := make([]byte, 0, 4*(count+1))
 	for glyph := range count {
+		if uint64(len(newGlyf)) > math.MaxUint32 {
+			return nil, false
+		}
 		newLoca = binary.BigEndian.AppendUint32(newLoca, uint32(len(newGlyf)))
 		if _, ok := kept[uint16(glyph)]; ok {
 			out, ok := outline(glyph)
@@ -164,6 +187,9 @@ func SubsetTrueType(data []byte, used []uint16) (*Subset, bool) {
 			newGlyf = append(newGlyf, out...)
 			newGlyf = pad4(newGlyf)
 		}
+	}
+	if uint64(len(newGlyf)) > math.MaxUint32 {
+		return nil, false
 	}
 	newLoca = binary.BigEndian.AppendUint32(newLoca, uint32(len(newGlyf)))
 
@@ -232,17 +258,20 @@ func SubsetTrueType(data []byte, used []uint16) (*Subset, bool) {
 	bytes = binary.BigEndian.AppendUint16(bytes, power)
 	bytes = binary.BigEndian.AppendUint16(bytes, rangeShift)
 
-	place := 12 + 16*len(tables)
+	place := uint64(12 + 16*len(tables))
 	headPlace := 0
 	for _, t := range tables {
+		if place > math.MaxUint32 || uint64(len(t.data)) > math.MaxUint32 {
+			return nil, false
+		}
 		if t.tag == [4]byte{'h', 'e', 'a', 'd'} {
-			headPlace = place
+			headPlace = int(place)
 		}
 		bytes = append(bytes, t.tag[:]...)
 		bytes = binary.BigEndian.AppendUint32(bytes, checksum(t.data))
 		bytes = binary.BigEndian.AppendUint32(bytes, uint32(place))
 		bytes = binary.BigEndian.AppendUint32(bytes, uint32(len(t.data)))
-		place += align4(len(t.data))
+		place += (uint64(len(t.data)) + 3) &^ 3
 	}
 	for _, t := range tables {
 		bytes = append(bytes, t.data...)

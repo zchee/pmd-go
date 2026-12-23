@@ -131,7 +131,6 @@ func TestHelpers(t *testing.T) {
 }
 
 func TestParseFixturesAndMetrics(t *testing.T) {
-	var regularStemV, boldStemV int
 	for _, tc := range fontFixtures {
 		t.Run(tc.file, func(t *testing.T) {
 			data := loadFixture(t, tc.file)
@@ -145,15 +144,9 @@ func TestParseFixturesAndMetrics(t *testing.T) {
 			if f.IsCollection() {
 				t.Fatal("expected single font, got collection")
 			}
-			if f.IsVariable() {
-				t.Fatal("expected static font, got variable")
-			}
-			if upm := f.UnitsPerEm(); upm == 0 {
-				t.Fatal("UnitsPerEm = 0")
-			}
-			ng := f.NumGlyphs()
-			if ng == 0 {
-				t.Fatal("NumGlyphs = 0")
+			ng, ok := U16At(f.Table([4]byte{'m', 'a', 'x', 'p'}), 4)
+			if !ok || ng == 0 {
+				t.Fatal("numGlyphs = 0")
 			}
 			if _, ok := f.AdvanceWidth(0); !ok {
 				t.Fatal("AdvanceWidth(0) failed")
@@ -190,26 +183,12 @@ func TestParseFixturesAndMetrics(t *testing.T) {
 			if !tc.italic && (angle != 0 || flags&64 != 0) {
 				t.Fatalf("expected upright angle and no flag 64, got angle=%d flags=%d", angle, flags)
 			}
-			ps := f.PostScriptName()
-			if ps == "" {
-				t.Fatal("empty PostScriptName")
+			if stemV := f.StemV(); stemV != 80 {
+				t.Fatalf("StemV = %d, want 80", stemV)
 			}
-			stemV := f.StemV()
-			if stemV <= 0 {
-				t.Fatalf("invalid StemV: %d", stemV)
-			}
-			if tc.file == "serif-regular.ttf" {
-				regularStemV = stemV
-			}
-			if tc.file == "serif-bold.ttf" {
-				boldStemV = stemV
-			}
-			t.Logf("%s: ps=%s upm=%d glyphs=%d asc=%d desc=%d angle=%d flags=%d stemV=%d bbox=%v",
-				tc.file, ps, f.UnitsPerEm(), ng, asc, desc, angle, flags, stemV, bbox)
+			t.Logf("%s: glyphs=%d asc=%d desc=%d angle=%d flags=%d bbox=%v",
+				tc.file, ng, asc, desc, angle, flags, bbox)
 		})
-	}
-	if boldStemV <= regularStemV {
-		t.Fatalf("expected bold StemV (%d) > regular StemV (%d)", boldStemV, regularStemV)
 	}
 }
 
@@ -240,14 +219,6 @@ func TestParseSpecialAndMalformed(t *testing.T) {
 	if !ok || !cff.IsCFF() || cff.IsCollection() {
 		t.Fatalf("unexpected CFF parse result: ok=%v col=%v cff=%v", ok, cff.IsCollection(), cff.IsCFF())
 	}
-	// Variable font detection.
-	varData := buildSFNT(map[[4]byte][]byte{
-		{'f', 'v', 'a', 'r'}: {0, 1, 0, 0},
-	})
-	vf, ok := Parse(varData)
-	if !ok || !vf.IsVariable() {
-		t.Fatalf("expected variable font detection: ok=%v var=%v", ok, vf.IsVariable())
-	}
 	// Out-of-bounds table record.
 	var badDir []byte
 	badDir = append(badDir, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0)
@@ -264,56 +235,27 @@ func TestParseSpecialAndMalformed(t *testing.T) {
 	}
 }
 
-func TestPostScriptNamePriority(t *testing.T) {
-	// Build a name table containing Mac Roman, Unicode, Windows non-en-US, and
-	// Windows en-US records, and verify Windows en-US wins.
-	encodeUTF16BE := func(s string) []byte {
-		var b []byte
-		for _, r := range s {
-			b = binary.BigEndian.AppendUint16(b, uint16(r))
-		}
-		return b
+func TestFlagsUsesIntegerItalicAngle(t *testing.T) {
+	makePost := func(angle uint32) []byte {
+		post := make([]byte, 8)
+		binary.BigEndian.PutUint32(post[4:8], angle)
+		return buildSFNT(map[[4]byte][]byte{{'p', 'o', 's', 't'}: post})
 	}
-	type entry struct {
-		plat, enc, lang uint16
-		data            []byte
+	// Fractional-only angle (0.5 deg = 0x00008000): integer part is 0, no italic flag.
+	frac, ok := Parse(makePost(0x00008000))
+	if !ok {
+		t.Fatal("Parse failed")
 	}
-	makeName := func(entries []entry) []byte {
-		storageOff := 6 + 12*len(entries)
-		var out []byte
-		out = binary.BigEndian.AppendUint16(out, 0)
-		out = binary.BigEndian.AppendUint16(out, uint16(len(entries)))
-		out = binary.BigEndian.AppendUint16(out, uint16(storageOff))
-		var storage []byte
-		for _, e := range entries {
-			out = binary.BigEndian.AppendUint16(out, e.plat)
-			out = binary.BigEndian.AppendUint16(out, e.enc)
-			out = binary.BigEndian.AppendUint16(out, e.lang)
-			out = binary.BigEndian.AppendUint16(out, 6)
-			out = binary.BigEndian.AppendUint16(out, uint16(len(e.data)))
-			out = binary.BigEndian.AppendUint16(out, uint16(len(storage)))
-			storage = append(storage, e.data...)
-		}
-		return append(out, storage...)
+	if flags := frac.Flags(); flags != 4 {
+		t.Fatalf("fractional italicAngle flags = %d, want 4", flags)
 	}
-	cases := []struct {
-		want    string
-		entries []entry
-	}{
-		{"MacPS", []entry{{1, 0, 0, []byte("MacPS")}}},
-		{"UniPS", []entry{{1, 0, 0, []byte("MacPS")}, {0, 3, 0, encodeUTF16BE("UniPS")}}},
-		{"WinFR", []entry{{0, 3, 0, encodeUTF16BE("UniPS")}, {3, 1, 0x040c, encodeUTF16BE("WinFR")}}},
-		{"WinEN", []entry{{3, 1, 0x040c, encodeUTF16BE("WinFR")}, {3, 1, 0x0409, encodeUTF16BE("WinEN")}}},
+	// Non-zero integer angle (-12.0 deg = 0xfff40000): italic flag set.
+	ital, ok := Parse(makePost(0xfff40000))
+	if !ok {
+		t.Fatal("Parse failed")
 	}
-	for _, tc := range cases {
-		raw := buildSFNT(map[[4]byte][]byte{{'n', 'a', 'm', 'e'}: makeName(tc.entries)})
-		f, ok := Parse(raw)
-		if !ok {
-			t.Fatal("Parse failed")
-		}
-		if got := f.PostScriptName(); got != tc.want {
-			t.Fatalf("PostScriptName() = %q; want %q", got, tc.want)
-		}
+	if flags := ital.Flags(); flags != 68 {
+		t.Fatalf("italic italicAngle flags = %d, want 68", flags)
 	}
 }
 
@@ -593,8 +535,8 @@ func TestSubsetCompositeGlyphClosure(t *testing.T) {
 func TestSubsetTagMatchesFNV1a(t *testing.T) {
 	// Verify tag formula for kept = {0} (bytes 0x00, 0x00).
 	var hash uint64 = 0xcbf29ce484222325
-	hash = (hash ^ 0) * 0x0100000001b3
-	hash = (hash ^ 0) * 0x0100000001b3
+	hash *= 0x0100000001b3
+	hash *= 0x0100000001b3
 	var want [6]byte
 	for i := range 6 {
 		want[i] = 'A' + byte(hash%26)
@@ -623,5 +565,49 @@ func TestSubsetRejectsUnusableFonts(t *testing.T) {
 	}
 	if _, ok := SubsetTrueType(whole, []uint16{65535}); !ok {
 		t.Fatal("expected out-of-range glyph ID to be skipped cleanly")
+	}
+
+	// Non-monotonic loca tables must be rejected upfront to prevent
+	// overlapping-range amplification during subsetting.
+	makeLocaFont := func(long bool, offsets []uint32, glyfLen int) []byte {
+		head := make([]byte, 54)
+		if long {
+			head[51] = 1
+		}
+		var loca []byte
+		for _, off := range offsets {
+			if long {
+				loca = binary.BigEndian.AppendUint32(loca, off)
+			} else {
+				loca = binary.BigEndian.AppendUint16(loca, uint16(off/2))
+			}
+		}
+		maxp := make([]byte, 6)
+		binary.BigEndian.PutUint16(maxp[4:6], uint16(len(offsets)-1))
+		return buildSFNT(map[[4]byte][]byte{
+			{'g', 'l', 'y', 'f'}: make([]byte, glyfLen),
+			{'h', 'e', 'a', 'd'}: head,
+			{'h', 'h', 'e', 'a'}: make([]byte, 36),
+			{'h', 'm', 't', 'x'}: make([]byte, 8),
+			{'l', 'o', 'c', 'a'}: loca,
+			{'m', 'a', 'x', 'p'}: maxp,
+		})
+	}
+	// Even when only gid 0 is kept, non-monotonic offsets on unused glyphs fail.
+	nonMonoLong := makeLocaFont(true, []uint32{0, 16, 8, 16}, 16)
+	if _, ok := SubsetTrueType(nonMonoLong, nil); ok {
+		t.Fatal("expected non-monotonic long loca font to be rejected")
+	}
+	nonMonoShort := makeLocaFont(false, []uint32{0, 16, 8, 16}, 16)
+	if _, ok := SubsetTrueType(nonMonoShort, nil); ok {
+		t.Fatal("expected non-monotonic short loca font to be rejected")
+	}
+	pastGlyfLong := makeLocaFont(true, []uint32{0, 8, 32}, 16)
+	if _, ok := SubsetTrueType(pastGlyfLong, nil); ok {
+		t.Fatal("expected out-of-bounds long loca font to be rejected")
+	}
+	pastGlyfShort := makeLocaFont(false, []uint32{0, 8, 32}, 16)
+	if _, ok := SubsetTrueType(pastGlyfShort, nil); ok {
+		t.Fatal("expected out-of-bounds short loca font to be rejected")
 	}
 }

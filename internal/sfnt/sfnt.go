@@ -2,10 +2,7 @@
 // for PDF embedding without third-party dependencies.
 package sfnt
 
-import (
-	"encoding/binary"
-	"unicode/utf16"
-)
+import "encoding/binary"
 
 // Font wraps raw SFNT font bytes for table lookup and metric queries.
 type Font struct {
@@ -33,14 +30,6 @@ func Parse(data []byte) (*Font, bool) {
 		return nil, false
 	}
 	return &Font{data: data}, true
-}
-
-// Data returns the underlying raw font bytes.
-func (f *Font) Data() []byte {
-	if f == nil {
-		return nil
-	}
-	return f.data
 }
 
 // Table returns the slice for the named SFNT table, or nil if absent, out of
@@ -84,25 +73,6 @@ func (f *Font) IsCFF() bool {
 // IsCollection reports whether the data begins with a TTC header ("ttcf").
 func (f *Font) IsCollection() bool {
 	return f != nil && len(f.data) >= 4 && string(f.data[:4]) == "ttcf"
-}
-
-// IsVariable reports whether the font contains an fvar table.
-func (f *Font) IsVariable() bool {
-	return f.Table([4]byte{'f', 'v', 'a', 'r'}) != nil
-}
-
-// UnitsPerEm returns head.unitsPerEm, or 0 if the head table is missing or
-// truncated.
-func (f *Font) UnitsPerEm() uint16 {
-	v, _ := U16At(f.Table([4]byte{'h', 'e', 'a', 'd'}), 18)
-	return v
-}
-
-// NumGlyphs returns maxp.numGlyphs, or 0 if the maxp table is missing or
-// truncated.
-func (f *Font) NumGlyphs() uint16 {
-	v, _ := U16At(f.Table([4]byte{'m', 'a', 'x', 'p'}), 4)
-	return v
 }
 
 // AdvanceWidth returns the horizontal advance width in font units for gid.
@@ -163,96 +133,19 @@ func (f *Font) ItalicAngle() (int32, bool) {
 }
 
 // Flags returns PDF FontDescriptor flags. Every font is referenced by glyph ID
-// (symbolic flag 4), plus the italic flag (64) when post.italicAngle is
-// non-zero.
+// (symbolic flag 4), plus the italic flag (64) when the integer part of
+// post.italicAngle is non-zero.
 func (f *Font) Flags() uint32 {
 	flags := uint32(4)
-	if angle, ok := f.ItalicAngle(); ok && angle != 0 {
+	if angle, ok := I16At(f.Table([4]byte{'p', 'o', 's', 't'}), 4); ok && angle != 0 {
 		flags |= 64
 	}
 	return flags
 }
 
-// StemV estimates the PDF FontDescriptor StemV value from OS/2.usWeightClass,
-// returning 80 for regular weight (400) or when OS/2 is unavailable.
+// StemV returns the default PDF FontDescriptor StemV value (80).
 func (f *Font) StemV() int {
-	weight, ok := U16At(f.Table([4]byte{'O', 'S', '/', '2'}), 4)
-	if !ok || weight == 0 {
-		return 80
-	}
-	return int(weight) / 5
-}
-
-// PostScriptName returns nameID 6 from the SFNT name table, or "" if absent.
-// It prefers Windows Unicode (en-US), then any Windows Unicode record, then
-// Unicode platform, then Mac Roman.
-func (f *Font) PostScriptName() string {
-	name := f.Table([4]byte{'n', 'a', 'm', 'e'})
-	count, ok := U16At(name, 2)
-	if !ok {
-		return ""
-	}
-	storageOffset, ok := U16At(name, 4)
-	if !ok || int(storageOffset) > len(name) {
-		return ""
-	}
-	storage := name[storageOffset:]
-
-	bestScore := 0
-	var bestBytes []byte
-	var bestUTF16 bool
-
-	for i := range int(count) {
-		recOffset := 6 + 12*i
-		if len(name)-recOffset < 12 {
-			break
-		}
-		rec := name[recOffset : recOffset+12]
-		platformID, _ := U16At(rec, 0)
-		encodingID, _ := U16At(rec, 2)
-		languageID, _ := U16At(rec, 4)
-		nameID, _ := U16At(rec, 6)
-		length, _ := U16At(rec, 8)
-		strOffset, _ := U16At(rec, 10)
-		if nameID != 6 {
-			continue
-		}
-		end := int(strOffset) + int(length)
-		if end > len(storage) {
-			continue
-		}
-		var score int
-		var isUTF16 bool
-		switch {
-		case platformID == 3 && (encodingID == 1 || encodingID == 10) && languageID == 0x0409:
-			score, isUTF16 = 4, true
-		case platformID == 3 && (encodingID == 1 || encodingID == 10):
-			score, isUTF16 = 3, true
-		case platformID == 0:
-			score, isUTF16 = 2, true
-		case platformID == 1 && encodingID == 0:
-			score, isUTF16 = 1, false
-		default:
-			continue
-		}
-		if score > bestScore {
-			bestScore = score
-			bestBytes = storage[strOffset:end]
-			bestUTF16 = isUTF16
-		}
-	}
-	if bestScore == 0 {
-		return ""
-	}
-	if !bestUTF16 {
-		return string(bestBytes)
-	}
-	n := len(bestBytes) / 2
-	units := make([]uint16, n)
-	for i := range n {
-		units[i] = binary.BigEndian.Uint16(bestBytes[2*i : 2*i+2])
-	}
-	return string(utf16.Decode(units))
+	return 80
 }
 
 // U16At reads a big-endian uint16 at byte offset at.
