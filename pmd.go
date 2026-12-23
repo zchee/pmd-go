@@ -56,10 +56,10 @@ type (
 	ItemKind  = layout.ItemKind
 	FieldItem = layout.FieldItem
 	Part      = layout.Part
-	PartKind = layout.PartKind
-	TextRun  = layout.TextRun
-	Glyph    = layout.Glyph
-	Image    = layout.Image
+	PartKind  = layout.PartKind
+	TextRun   = layout.TextRun
+	Glyph     = layout.Glyph
+	Image     = layout.Image
 )
 
 // Types re-exported from compile.
