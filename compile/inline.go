@@ -503,9 +503,9 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 				end++
 			}
 			flushText()
-			bCh, bHas := decodeBefore(src, pos)
-			aCh, aHas := decodeAt(src, end)
-			canOpen, canClose := flanking('*', bHas, bCh, aHas, aCh)
+			bCh, _ := decodeBefore(src, pos)
+			aCh, _ := decodeAt(src, end)
+			canOpen, canClose := parser.Flanking('*', bCh, aCh)
 			nodes = append(nodes, inlineNode{
 				kind:     nodeDelim,
 				ch:       '*',
@@ -522,9 +522,9 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 				end++
 			}
 			flushText()
-			bCh, bHas := decodeBefore(src, pos)
-			aCh, aHas := decodeAt(src, end)
-			canOpen, canClose := flanking('_', bHas, bCh, aHas, aCh)
+			bCh, _ := decodeBefore(src, pos)
+			aCh, _ := decodeAt(src, end)
+			canOpen, canClose := parser.Flanking('_', bCh, aCh)
 			nodes = append(nodes, inlineNode{
 				kind:     nodeDelim,
 				ch:       '_',
@@ -556,10 +556,10 @@ func parseInlines(src string, defs *defStore, opts inlineOptions) []parser.Inlin
 			aCh, aHas := decodeAt(src, end)
 			var canOpen, canClose bool
 			if opts.pmdMode {
-				canOpen, canClose = flanking('*', bHas, bCh, aHas, aCh)
+				canOpen, canClose = parser.Flanking('*', bCh, aCh)
 			} else if run == 1 {
 				// Single tilde in GFM uses underscore-like intraword rule.
-				canOpen, canClose = flanking('_', bHas, bCh, aHas, aCh)
+				canOpen, canClose = parser.Flanking('_', bCh, aCh)
 			} else {
 				// Double tilde in pulldown-cmark GFM allows opening/closing adjacent to punctuation & word.
 				canOpen = aHas && !ucd16.IsWhitespace(aCh)

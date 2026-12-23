@@ -1,13 +1,13 @@
 package compile
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/zchee/pmd-go/internal/ucd16"
 	"github.com/zchee/pmd-go/parser"
 )
 
@@ -19,20 +19,6 @@ type Unwritable struct {
 
 func (u *Unwritable) Error() string {
 	return fmt.Sprintf("%d: %s", u.Line, u.Reason)
-}
-
-// flanking mirrors pmd-parser's CommonMark flanking rule for '*', '_', and '~'.
-func flanking(mark rune, hasBefore bool, before rune, hasAfter bool, after rune) (bool, bool) {
-	spaceBefore := !hasBefore || ucd16.IsWhitespace(before)
-	spaceAfter := !hasAfter || ucd16.IsWhitespace(after)
-	punctBefore := hasBefore && ucd16.IsPunctuation(before)
-	punctAfter := hasAfter && ucd16.IsPunctuation(after)
-	left := !spaceAfter && (!punctAfter || spaceBefore || punctBefore)
-	right := !spaceBefore && (!punctBefore || spaceAfter || punctAfter)
-	if mark == '_' {
-		return left && (!right || punctBefore), right && (!left || punctAfter)
-	}
-	return left, right
 }
 
 // WriteBody serializes blocks into canonical PMD body text (with no trailing
@@ -81,9 +67,11 @@ var errReadingMismatch = fmt.Errorf("reading mismatch")
 
 func verifyReading(text string, blocks []parser.Block) (*parser.Error, error) {
 	file := "%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n" + text + "\n%PMD:end\n"
-	doc, perr := parsePMD(file)
+	doc, perr := parser.Parse(file)
 	if perr != nil {
-		return perr, perr
+		var pe *parser.Error
+		errors.As(perr, &pe)
+		return pe, perr
 	}
 	if !blocksEqual(Bare(doc.Body), Bare(blocks)) {
 		return nil, errReadingMismatch
@@ -310,10 +298,10 @@ func stuckEmph(inlines []parser.Inline, hasBefore bool, before rune, hasAfter bo
 				mark = '~'
 			}
 			if isStruck == tildes {
-				firstCh, firstHas := inlineEdge(in, false, isStruck)
-				lastCh, lastHas := inlineEdge(in, true, isStruck)
-				openOK, _ := flanking('*', bHas, bCh, firstHas, firstCh)
-				_, closeOK := flanking('*', lastHas, lastCh, aHas, aCh)
+				firstCh, _ := inlineEdge(in, false, isStruck)
+				lastCh, _ := inlineEdge(in, true, isStruck)
+				openOK, _ := parser.Flanking('*', bCh, firstCh)
+				_, closeOK := parser.Flanking('*', lastCh, aCh)
 				if !openOK || !closeOK {
 					return true
 				}
@@ -888,7 +876,7 @@ func writeEscaped(out *strings.Builder, text string, place writePlace, linkNext 
 					aCh, _ = utf8.DecodeRuneInString(trimmed)
 					aHas = true
 				}
-				openOK, closeOK := flanking('_', bHas, bCh, aHas, aCh)
+				openOK, closeOK := parser.Flanking('_', bCh, aCh)
 				inWord = bHas && aHas && !openOK && !closeOK
 				hasInWord = true
 			}

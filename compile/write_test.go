@@ -21,9 +21,9 @@ func readSamplePMD(t *testing.T, name string) string {
 func parseBodyBare(t *testing.T, text string) []parser.Block {
 	t.Helper()
 	file := "%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n" + text + "\n%PMD:end\n"
-	doc, err := parsePMD(file)
+	doc, err := parser.Parse(file)
 	if err != nil {
-		t.Fatalf("parsePMD failed for %q: %v", text, err)
+		t.Fatalf("parser.Parse failed for %q: %v", text, err)
 	}
 	return Bare(doc.Body)
 }
@@ -53,9 +53,9 @@ func mustWritePara(t *testing.T, content ...parser.Inline) string {
 func TestEverySampleRoundTrips(t *testing.T) {
 	for _, name := range []string{"minimal", "article", "report", "invoice", "form"} {
 		file := readSamplePMD(t, name+".pmd")
-		doc, perr := parsePMD(file)
+		doc, perr := parser.Parse(file)
 		if perr != nil {
-			t.Fatalf("%s: parsePMD: %v", name, perr)
+			t.Fatalf("%s: parser.Parse: %v", name, perr)
 		}
 		text, uw := WriteBody(doc.Body)
 		if uw != nil {

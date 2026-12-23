@@ -54,11 +54,11 @@ func TestCommonMarkExamplesCompileOrRefuse(t *testing.T) {
 			continue
 		}
 		compiled++
-		doc, perr := parsePMD(c.Text)
+		doc, perr := parser.Parse(c.Text)
 		if perr != nil {
 			t.Fatalf("example %d produced unparseable PMD: %v\nmarkdown:\n%s\npmd:\n%s", i+1, perr, ex, c.Text)
 		}
-		if errs := checkPMD(doc); len(errs) > 0 {
+		if errs := parser.Check(doc); len(errs) > 0 {
 			t.Fatalf("example %d produced invalid PMD: %v\nmarkdown:\n%s\npmd:\n%s", i+1, errs[0], ex, c.Text)
 		}
 	}
@@ -111,11 +111,11 @@ func TestScrambledMarkdown(t *testing.T) {
 			refused++
 			continue
 		}
-		doc, perr := parsePMD(c.Text)
+		doc, perr := parser.Parse(c.Text)
 		if perr != nil {
 			t.Fatalf("round %d: unparseable PMD: %v\nmarkdown:\n%q", round, perr, md)
 		}
-		if errs := checkPMD(doc); len(errs) > 0 {
+		if errs := parser.Check(doc); len(errs) > 0 {
 			t.Fatalf("round %d: invalid PMD: %v\nmarkdown:\n%q", round, errs[0], md)
 		}
 		compiled++

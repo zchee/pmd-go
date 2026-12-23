@@ -3,7 +3,6 @@ package compile
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/zchee/pmd-go/parser"
@@ -218,9 +217,9 @@ func metaHolds(key, value string) bool {
 	}
 	switch key {
 	case "date":
-		return isDate(value)
+		return parser.IsDate(value)
 	case "lang":
-		return isLanguageTag(value)
+		return parser.IsLanguageTag(value)
 	}
 	return true
 }
@@ -234,115 +233,6 @@ func isMetaKey(key string) bool {
 		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') {
 			return false
 		}
-	}
-	return true
-}
-
-// isLanguageTag checks the shape of a BCP 47 tag: 2 or 3 ASCII letters,
-// followed by hyphen-separated parts of 1 to 8 ASCII letters or digits.
-func isLanguageTag(tag string) bool {
-	parts := strings.Split(tag, "-")
-	primary := parts[0]
-	if len(primary) != 2 && len(primary) != 3 {
-		return false
-	}
-	for i := range len(primary) {
-		if !isASCIIAlphaByte(primary[i]) {
-			return false
-		}
-	}
-	for _, part := range parts[1:] {
-		if len(part) < 1 || len(part) > 8 {
-			return false
-		}
-		for i := range len(part) {
-			if !isASCIIAlnumByte(part[i]) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// isDate validates YYYY-MM-DD optionally followed by Thh:mm:ss and Z or ±hh:mm.
-func isDate(value string) bool {
-	num := func(s string, digits int) (uint32, string, bool) {
-		if len(s) < digits {
-			return 0, "", false
-		}
-		head := s[:digits]
-		for i := range digits {
-			if head[i] < '0' || head[i] > '9' {
-				return 0, "", false
-			}
-		}
-		n, err := strconv.ParseUint(head, 10, 32)
-		if err != nil {
-			return 0, "", false
-		}
-		return uint32(n), s[digits:], true
-	}
-	year, s, ok := num(value, 4)
-	if !ok || !strings.HasPrefix(s, "-") {
-		return false
-	}
-	month, s, ok := num(s[1:], 2)
-	if !ok || !strings.HasPrefix(s, "-") {
-		return false
-	}
-	day, s, ok := num(s[1:], 2)
-	if !ok {
-		return false
-	}
-	leap := year%4 == 0 && (year%100 != 0 || year%400 == 0)
-	var days uint32
-	switch month {
-	case 1, 3, 5, 7, 8, 10, 12:
-		days = 31
-	case 4, 6, 9, 11:
-		days = 30
-	case 2:
-		days = 28
-		if leap {
-			days = 29
-		}
-	default:
-		return false
-	}
-	if day < 1 || day > days {
-		return false
-	}
-	if s == "" {
-		return true
-	}
-	if !strings.HasPrefix(s, "T") {
-		return false
-	}
-	hour, s, ok := num(s[1:], 2)
-	if !ok || !strings.HasPrefix(s, ":") {
-		return false
-	}
-	minute, s, ok := num(s[1:], 2)
-	if !ok || !strings.HasPrefix(s, ":") {
-		return false
-	}
-	second, s, ok := num(s[1:], 2)
-	if !ok || hour > 23 || minute > 59 || second > 59 {
-		return false
-	}
-	if s == "Z" {
-		return true
-	}
-	if s == "" || (s[0] != '+' && s[0] != '-') {
-		return false
-	}
-	oh, s, ok := num(s[1:], 2)
-	if !ok || !strings.HasPrefix(s, ":") {
-		return false
-	}
-	om, s, ok := num(s[1:], 2)
-	if !ok || oh > 23 || om > 59 || s != "" {
-		return false
 	}
 	return true
 }

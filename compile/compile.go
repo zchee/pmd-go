@@ -3,6 +3,7 @@ package compile
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -313,12 +314,17 @@ func Compile(source string, sources Sources) (*Compiled, error) {
 
 	var lines []linePair
 	var problem *parser.Error
-	doc, perr := parsePMD(text)
+	var pe *parser.Error
+	doc, perr := parser.Parse(text)
 	if perr != nil {
-		problem = perr
+		if errors.As(perr, &pe) {
+			problem = pe
+		} else {
+			return nil, &Error{Text: fmt.Sprintf("the file would not be valid PMD: %v", perr)}
+		}
 	} else {
 		pairLines(doc.Body, blocks, &lines)
-		if errs := checkPMD(doc); len(errs) > 0 {
+		if errs := parser.Check(doc); len(errs) > 0 {
 			problem = errs[0]
 		}
 	}
