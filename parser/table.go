@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -221,12 +222,14 @@ func (t *Table) Check(errors *[]*Error) {
 	t.checkWithFixes(errors, nil)
 }
 
-func (t *Table) checkWithFixes(errors *[]*Error, fixes *[]tableFix) {
+func (t *Table) checkWithFixes(errs *[]*Error, fixes *[]tableFix) {
 	if _, err := t.Spans(); err != nil {
-		*errors = append(*errors, err.(*Error))
+		if pe, ok := errors.AsType[*Error](err); ok {
+			*errs = append(*errs, pe)
+		}
 	}
-	t.checkTypes(errors)
-	t.checkFormulas(errors, fixes)
+	t.checkTypes(errs)
+	t.checkFormulas(errs, fixes)
 }
 
 func (t *Table) checkTypes(errors *[]*Error) {
@@ -271,6 +274,14 @@ type tableCoord struct {
 func computeSpans(rows []TableRow, width int) ([][]Span, error) {
 	bad := func(row *TableRow, msg string) error {
 		return NewError(row.Line, "bad-table", msg)
+	}
+	for at := range rows {
+		if len(rows[at].Cells) != width {
+			return nil, bad(&rows[at], fmt.Sprintf("row has %d cells but the table has %d columns", len(rows[at].Cells), width))
+		}
+	}
+	if width == 0 {
+		return make([][]Span, len(rows)), nil
 	}
 	owners := make([]tableCoord, 0, len(rows)*width)
 	spans := make([][]Span, len(rows))
@@ -439,13 +450,16 @@ func (t *Table) checkFormulas(errors *[]*Error, fixes *[]tableFix) {
 		if !ok {
 			continue
 		}
+		_, inCols := columns[name]
+		_, inRows := rows[name]
 		var msg string
 		switch {
 		case !isTableName(name):
 			msg = fmt.Sprintf("`%s` is not a name such as `total` or `net_total`", name)
-		case func() bool { _, exists := columns[name]; return exists }():
+		case inCols:
 			msg = fmt.Sprintf("a row and a column are both named `%s`", name)
-		case func() bool { _, exists := rows[name]; return exists }():
+		case inRows:
+			rows[name] = idx
 			msg = fmt.Sprintf("two rows are named `%s`", name)
 		default:
 			rows[name] = idx
@@ -544,9 +558,8 @@ func (t *Table) checkFormulas(errors *[]*Error, fixes *[]tableFix) {
 
 	inputs := make([]formulaInput, 0, len(t.Rows)*width)
 	for _, row := range t.Rows {
-		limit := min(len(row.Cells), width)
-		for c := range limit {
-			if !hasDec[c] {
+		for c := range width {
+			if c >= len(row.Cells) || !hasDec[c] {
 				inputs = append(inputs, formulaInput{kind: inputUnreadable})
 				continue
 			}
@@ -574,6 +587,9 @@ func (t *Table) checkFormulas(errors *[]*Error, fixes *[]tableFix) {
 	for rowIdx := range t.Rows {
 		row := &t.Rows[rowIdx]
 		compare := func(f *formula, colIdx int, decimals uint32) {
+			if colIdx >= len(row.Cells) {
+				return
+			}
 			src := cellSource{
 				inputs:     inputs,
 				width:      width,
@@ -631,7 +647,7 @@ func (t *Table) checkFormulas(errors *[]*Error, fixes *[]tableFix) {
 				if f == nil || !hasDec[colIdx] {
 					continue
 				}
-				if inputs[rowIdx*width+colIdx].kind == inputUnreadable || row.Cells[colIdx].Join != JoinNone {
+				if colIdx >= len(row.Cells) || inputs[rowIdx*width+colIdx].kind == inputUnreadable || row.Cells[colIdx].Join != JoinNone {
 					continue
 				}
 				compare(f, colIdx, decVals[colIdx])

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -109,8 +110,31 @@ func (s *sectionScanner) expect(name string) (section, error) {
 	return sec, nil
 }
 
+func checkUTF8(src string) error {
+	if utf8.ValidString(src) {
+		return nil
+	}
+	line := 1
+	for i := 0; i < len(src); {
+		if src[i] == '\n' {
+			line++
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(src[i:])
+		if r == utf8.RuneError && size == 1 {
+			return NewError(line, "bad-encoding", "file is not valid UTF-8")
+		}
+		i += size
+	}
+	return nil
+}
+
 // Parse parses a PMD 0.1 file. Whole-document validation rules live in Check.
 func Parse(src string) (*Document, error) {
+	if err := checkUTF8(src); err != nil {
+		return nil, err
+	}
 	badHeader := func() error {
 		return NewError(1, "bad-header", "file must begin with a `%PMD-<major>.<minor>` line")
 	}
@@ -227,6 +251,14 @@ func Parse(src string) (*Document, error) {
 // WithLayout returns src with recorded as its %PMD:layout section (with no
 // trailing newline), inserting it in section order or removing it when nil.
 func WithLayout(src string, recorded *string) (string, error) {
+	if err := checkUTF8(src); err != nil {
+		return "", err
+	}
+	if recorded != nil {
+		if err := checkUTF8(*recorded); err != nil {
+			return "", err
+		}
+	}
 	if _, err := Parse(src); err != nil {
 		return "", err
 	}
@@ -271,6 +303,17 @@ func WithLayout(src string, recorded *string) (string, error) {
 // WithField returns src with value recorded for form field name in %PMD:form.
 // A nil value or whitespace-only value removes the entry.
 func WithField(src, name string, value *string) (string, error) {
+	if err := checkUTF8(src); err != nil {
+		return "", err
+	}
+	if err := checkUTF8(name); err != nil {
+		return "", err
+	}
+	if value != nil {
+		if err := checkUTF8(*value); err != nil {
+			return "", err
+		}
+	}
 	if _, err := Parse(src); err != nil {
 		return "", err
 	}

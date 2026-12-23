@@ -1,71 +1,46 @@
 package parser
 
-// decodeBase64 decodes standard padded base64 while ignoring CR/LF line breaks.
-// On error it returns the byte offset in input where decoding failed.
+// decodeBase64 decodes standard padded base64 while ignoring LF line breaks.
+// On error it returns the byte offset of the first invalid byte, or len(input)
+// when the padding or final bits are wrong.
 func decodeBase64(input string) ([]byte, int, bool) {
-	out := make([]byte, 0, len(input)*3/4)
-	var quad [4]uint8
-	var pos [4]int
-	n := 0
-	padStart := -1
+	out := make([]byte, 0, len(input)/4*3+3)
+	var quad uint32
+	var symbols uint32
+	pads := 0
 
 	for i := range len(input) {
 		b := input[i]
-		if b == '\n' {
+		val, ok := base64Val(b)
+		if !ok {
+			switch b {
+			case '\n':
+			case '=':
+				pads++
+			default:
+				return nil, i, false
+			}
 			continue
 		}
-		if b == '=' {
-			if padStart < 0 {
-				padStart = n
-			}
-			quad[n] = 0
-			pos[n] = i
-			n++
-		} else {
-			if padStart >= 0 {
-				return nil, i, false
-			}
-			val, ok := base64Val(b)
-			if !ok {
-				return nil, i, false
-			}
-			quad[n] = val
-			pos[n] = i
-			n++
+		if pads > 0 {
+			return nil, i, false
 		}
-		if n == 4 {
-			switch padStart {
-			case -1:
-				out = append(out,
-					(quad[0]<<2)|(quad[1]>>4),
-					(quad[1]<<4)|(quad[2]>>2),
-					(quad[2]<<6)|quad[3],
-				)
-			case 2:
-				if quad[1]&0x0F != 0 {
-					return nil, pos[1], false
-				}
-				if input[pos[3]] != '=' {
-					return nil, pos[3], false
-				}
-				out = append(out, (quad[0]<<2)|(quad[1]>>4))
-			case 3:
-				if quad[2]&0x03 != 0 {
-					return nil, pos[2], false
-				}
-				out = append(out,
-					(quad[0]<<2)|(quad[1]>>4),
-					(quad[1]<<4)|(quad[2]>>2),
-				)
-			default:
-				return nil, pos[padStart], false
-			}
-			n = 0
-			padStart = -1
+		quad = (quad << 6) | uint32(val)
+		symbols++
+		if symbols == 4 {
+			out = append(out, byte(quad>>16), byte(quad>>8), byte(quad))
+			quad = 0
+			symbols = 0
 		}
 	}
-	if n != 0 {
-		return nil, pos[0], false
+	switch {
+	case symbols == 0 && pads == 0:
+	case symbols == 2 && pads == 2 && quad&0x0f == 0:
+		out = append(out, byte(quad>>4))
+	case symbols == 3 && pads == 1 && quad&0x03 == 0:
+		out = append(out, byte(quad>>10), byte(quad>>2))
+	default:
+		return nil, len(input), false
 	}
 	return out, 0, true
 }

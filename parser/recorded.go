@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -134,6 +135,12 @@ func writeRecordColor(out *strings.Builder, c RGB) {
 func ParseRecorded(raw *Raw) (*Recorded, error) {
 	if raw == nil {
 		return nil, NewError(1, "bad-layout", "missing layout section")
+	}
+	if err := checkUTF8(raw.Text); err != nil {
+		if pe, ok := errors.AsType[*Error](err); ok && raw.Line > 0 {
+			pe.Line += raw.Line
+		}
+		return nil, err
 	}
 	rec := &Recorded{}
 	hasFont := false
