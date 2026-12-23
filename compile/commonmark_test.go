@@ -1,8 +1,10 @@
 package compile
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -63,6 +65,283 @@ func TestCommonMarkExamplesCompileOrRefuse(t *testing.T) {
 		}
 	}
 	t.Logf("CommonMark 652 examples: %d compiled, %d refused", compiled, refused)
+}
+
+func pmdFile(markdown string) string {
+	body := strings.TrimSuffix(markdown, "\n")
+	return "%PMD-0.1\n%PMD:meta\ntitle: -\n%PMD:body\n" + body + "\n%PMD:end\n"
+}
+
+func loadCommonMarkReadings(t *testing.T) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "testdata", "commonmark", "readings.txt"))
+	if err != nil {
+		t.Fatalf("read readings.txt: %v", err)
+	}
+	var readings []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		numStr, rest, ok := strings.Cut(line, " ")
+		if !ok {
+			t.Fatalf("malformed reading line: %q", line)
+		}
+		num, err := strconv.Atoi(numStr)
+		if err != nil || num != len(readings)+1 {
+			t.Fatalf("unexpected reading index in line %q (want %d)", line, len(readings)+1)
+		}
+		readings = append(readings, rest)
+	}
+	return readings
+}
+
+func outlineQuoted(text string) string {
+	r := strings.NewReplacer(
+		`\`, `\\`,
+		"\n", `\n`,
+		"\t", `\t`,
+		`"`, `\"`,
+	)
+	return `"` + r.Replace(text) + `"`
+}
+
+func outlineTitled(target, title string) string {
+	if title == "" {
+		return outlineQuoted(target)
+	}
+	return outlineQuoted(target) + " " + outlineQuoted(title)
+}
+
+func outlineFlush(out, text *strings.Builder) {
+	if text.Len() > 0 {
+		out.WriteByte('t')
+		out.WriteString(outlineQuoted(text.String()))
+		out.WriteByte(' ')
+		text.Reset()
+	}
+}
+
+func outlineAlign(align []parser.Align) string {
+	parts := make([]string, len(align))
+	for i, a := range align {
+		switch a {
+		case parser.AlignNone:
+			parts[i] = "none"
+		case parser.AlignLeft:
+			parts[i] = "left"
+		case parser.AlignCenter:
+			parts[i] = "center"
+		case parser.AlignRight:
+			parts[i] = "right"
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+func outlineBlocks(blocks []parser.Block) string {
+	var out strings.Builder
+	for i := range blocks {
+		b := &blocks[i]
+		switch b.Kind {
+		case parser.BlockHeading:
+			fmt.Fprintf(&out, "h%d[ %s] ", b.Level, outlineInlines(b.Content))
+		case parser.BlockParagraph:
+			fmt.Fprintf(&out, "p[ %s] ", outlineInlines(b.Content))
+		case parser.BlockCode:
+			fmt.Fprintf(&out, "code(%s)[ ", outlineQuoted(b.Info))
+			if b.Text != "" {
+				fmt.Fprintf(&out, "t%s ", outlineQuoted(b.Text+"\n"))
+			}
+			out.WriteString("] ")
+		case parser.BlockQuote:
+			fmt.Fprintf(&out, "quote[ %s] ", outlineBlocks(b.Children))
+		case parser.BlockList:
+			if b.HasStart {
+				fmt.Fprintf(&out, "ol%d[ ", b.Start)
+			} else {
+				out.WriteString("ul[ ")
+			}
+			for j, item := range b.Items {
+				said := ""
+				if checked, ok := parser.TickedAt(b.Ticked, j); ok {
+					if checked {
+						said = "ticked "
+					} else {
+						said = "box "
+					}
+				}
+				fmt.Fprintf(&out, "item[ %s%s] ", said, outlineBlocks(item))
+			}
+			out.WriteString("] ")
+		case parser.BlockTable:
+			fmt.Fprintf(&out, "table(%s)[ ", outlineAlign(b.Align))
+			for _, g := range []struct {
+				name string
+				rows []parser.TableRow
+			}{{"head", b.Head}, {"row", b.Rows}} {
+				for _, row := range g.rows {
+					fmt.Fprintf(&out, "%s[ ", g.name)
+					for _, cell := range row.Cells {
+						fmt.Fprintf(&out, "cell[ %s] ", outlineInlines(cell.Content))
+					}
+					out.WriteString("] ")
+				}
+			}
+			out.WriteString("] ")
+		case parser.BlockRule:
+			out.WriteString("hr ")
+		case parser.BlockHTML:
+			fmt.Fprintf(&out, "htmlblock[ html%s ] ", outlineQuoted(b.Text+"\n"))
+		case parser.BlockDirective:
+			out.WriteString("directive ")
+		}
+	}
+	return out.String()
+}
+
+func outlineInlines(content []parser.Inline) string {
+	var out, text strings.Builder
+	for i := range content {
+		in := &content[i]
+		switch in.Kind {
+		case parser.InlineText:
+			text.WriteString(in.Text)
+		case parser.InlineSoftBreak:
+			text.WriteByte('\n')
+		default:
+			outlineFlush(&out, &text)
+			switch in.Kind {
+			case parser.InlineCode:
+				fmt.Fprintf(&out, "c%s ", outlineQuoted(in.Text))
+			case parser.InlineHardBreak:
+				out.WriteString("br ")
+			case parser.InlineHTML:
+				fmt.Fprintf(&out, "html%s ", outlineQuoted(in.Text))
+			case parser.InlineEmph:
+				fmt.Fprintf(&out, "em[ %s] ", outlineInlines(in.Content))
+			case parser.InlineStrong:
+				fmt.Fprintf(&out, "strong[ %s] ", outlineInlines(in.Content))
+			case parser.InlineStrike:
+				fmt.Fprintf(&out, "del[ %s] ", outlineInlines(in.Content))
+			case parser.InlineLink:
+				fmt.Fprintf(&out, "a(%s)[ %s] ", outlineTitled(in.Target, in.Title), outlineInlines(in.Content))
+			case parser.InlineImage:
+				fmt.Fprintf(&out, "img(%s)[ ", outlineTitled(in.Target, in.Title))
+				if in.Alt != "" {
+					fmt.Fprintf(&out, "t%s ", outlineQuoted(in.Alt))
+				}
+				out.WriteString("] ")
+			default:
+				out.WriteString("directive ")
+			}
+		}
+	}
+	outlineFlush(&out, &text)
+	return out.String()
+}
+
+func TestCommonMarkExamplesMatchReadings(t *testing.T) {
+	examples := loadCommonMarkExamples(t)
+	readings := loadCommonMarkReadings(t)
+	if len(examples) != len(readings) {
+		t.Fatalf("examples=%d readings=%d", len(examples), len(readings))
+	}
+	for i, ex := range examples {
+		want := readings[i]
+		doc, err := parser.Parse(pmdFile(ex))
+		var got string
+		if err != nil {
+			if pe, ok := err.(*parser.Error); ok {
+				got = "refused " + pe.Code
+			} else {
+				t.Fatalf("example %d: unexpected error %T: %v", i+1, err, err)
+			}
+		} else {
+			got = "same"
+			if errs := parser.Check(doc); len(errs) > 0 {
+				got += " " + errs[0].Code
+			}
+			// Cross-check against compile's block parser in PMD mode.
+			body := strings.TrimSuffix(ex, "\n") + "\n"
+			res := parseBlocks(body, 5, parseMode{
+				pmdMode:     true,
+				gfmTables:   true,
+				gfmStrike:   true,
+				gfmTasklist: true,
+			})
+			if res.err != nil {
+				t.Errorf("example %d: compile parseBlocks error: %v\nmarkdown: %q", i+1, res.err, ex)
+			} else {
+				gotParser := outlineBlocks(doc.Body)
+				gotCompile := outlineBlocks(res.blocks)
+				if gotParser != gotCompile {
+					t.Errorf("example %d: outline mismatch\n  markdown: %q\n  parser:   %s\n  compile:  %s", i+1, ex, gotParser, gotCompile)
+				}
+			}
+		}
+		if got != want {
+			t.Errorf("example %d: reading = %q, want %q\n  markdown: %q", i+1, got, want, ex)
+		}
+	}
+}
+
+func startsWithATag(blocks []parser.Block) bool {
+	for i := range blocks {
+		b := &blocks[i]
+		switch b.Kind {
+		case parser.BlockParagraph:
+			if len(b.Content) == 1 && b.Content[0].Kind == parser.InlineHTML {
+				return true
+			}
+			if len(b.Content) >= 2 && b.Content[0].Kind == parser.InlineHTML &&
+				(b.Content[1].Kind == parser.InlineSoftBreak || b.Content[1].Kind == parser.InlineHardBreak) {
+				return true
+			}
+		case parser.BlockQuote, parser.BlockDirective:
+			if startsWithATag(b.Children) {
+				return true
+			}
+		case parser.BlockList:
+			for _, item := range b.Items {
+				if startsWithATag(item) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func TestCommonMarkExamplesRoundTrip(t *testing.T) {
+	examples := loadCommonMarkExamples(t)
+	read, tags := 0, 0
+	for i, ex := range examples {
+		doc, err := parser.Parse(pmdFile(ex))
+		if err != nil {
+			continue
+		}
+		read++
+		text, uw := WriteBody(doc.Body)
+		if uw != nil {
+			if startsWithATag(doc.Body) {
+				tags++
+				continue
+			}
+			t.Errorf("example %d: read and not written (%s)\n  markdown: %q", i+1, uw.Reason, ex)
+			continue
+		}
+		again, err := parser.Parse(pmdFile(text))
+		if err != nil {
+			t.Errorf("example %d: re-parse failed: %v\n  markdown: %q\n  written:  %q", i+1, err, ex, text)
+			continue
+		}
+		if outlineBlocks(again.Body) != outlineBlocks(doc.Body) {
+			t.Errorf("example %d: round-trip mismatch\n  markdown: %q\n  written:  %q\n  want: %s\n  got:  %s",
+				i+1, ex, text, outlineBlocks(doc.Body), outlineBlocks(again.Body))
+		}
+	}
+	t.Logf("CommonMark round-trip: read=%d tags=%d", read, tags)
 }
 
 type dice uint64
