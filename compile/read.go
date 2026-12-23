@@ -456,9 +456,11 @@ func parseBlocks(src string, startLine int, mode parseMode) blockParseResult {
 		if consumed == 0 {
 			return
 		}
+		startLine := b.line
 		b.line += strings.Count(text[:consumed], "\n")
 		rest := text[consumed:]
 		if strings.TrimSpace(rest) == "" {
+			b.line = startLine + len(b.lines)
 			b.lines = nil
 		} else {
 			b.lines = strings.Split(rest, "\n")

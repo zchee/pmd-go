@@ -37,7 +37,7 @@ func (r *Result) PageSVG(index int) string {
 			continue
 		}
 		run := &items[i].Run
-		if r.fonts.Faces[run.Face].UnitsPerEm == 0 {
+		if r.fonts == nil || run.Face < 0 || run.Face >= len(r.fonts.Faces) || r.fonts.Faces[run.Face].UnitsPerEm == 0 {
 			continue
 		}
 		if faces[run.Face] == nil {
@@ -81,6 +81,9 @@ func (r *Result) PageSVG(index int) string {
 			)
 		case ItemText:
 			run := &it.Run
+			if r.fonts == nil || run.Face < 0 || run.Face >= len(r.fonts.Faces) {
+				continue
+			}
 			upem := r.fonts.Faces[run.Face].UnitsPerEm
 			if upem == 0 {
 				continue

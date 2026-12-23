@@ -194,6 +194,10 @@ func UnpackPNG(data []byte) (*UnpackedPNG, error) {
 				paletteAlpha = transparency
 			}
 		}
+	case 4, 6:
+		if hasTRNS {
+			return nil, ErrInvalidPNG
+		}
 	}
 
 	interlaced := interlace != 0
